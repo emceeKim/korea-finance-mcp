@@ -120,6 +120,17 @@ import {
   executeSearchCompany,
   SearchCompanyInputSchema,
 } from "./tools/search_company.js";
+// v1.5: 관세청 수출입실적 2 도구 (20·21번째) — data.go.kr 1220000
+import {
+  getTradeByHsTool,
+  executeGetTradeByHs,
+  GetTradeByHsInputSchema,
+} from "./tools/get_trade_by_hs.js";
+import {
+  getTradeUnitPriceTool,
+  executeGetTradeUnitPrice,
+  GetTradeUnitPriceInputSchema,
+} from "./tools/get_trade_unit_price.js";
 
 // ============================================================
 // 환경변수 로드 (.env)
@@ -325,6 +336,25 @@ const TOOLS: ToolDefinition[] = [
     execute: async (input) =>
       executeSearchCompany(SearchCompanyInputSchema.parse(input)),
   },
+  // v1.5 — 관세청 수출입실적. 19 → 21 도구.
+  {
+    name: getTradeByHsTool.name,
+    title: getTradeByHsTool.title,
+    description: getTradeByHsTool.description,
+    inputSchema: getTradeByHsTool.inputSchema,
+    annotations: getTradeByHsTool.annotations,
+    execute: async (input) =>
+      executeGetTradeByHs(GetTradeByHsInputSchema.parse(input)),
+  },
+  {
+    name: getTradeUnitPriceTool.name,
+    title: getTradeUnitPriceTool.title,
+    description: getTradeUnitPriceTool.description,
+    inputSchema: getTradeUnitPriceTool.inputSchema,
+    annotations: getTradeUnitPriceTool.annotations,
+    execute: async (input) =>
+      executeGetTradeUnitPrice(GetTradeUnitPriceInputSchema.parse(input)),
+  },
 ];
 
 // ============================================================
@@ -333,7 +363,7 @@ const TOOLS: ToolDefinition[] = [
 const server = new Server(
   {
     name: "korea-finance-mcp",
-    version: "1.4.0", // WO-124: v1.4 — track_apartment_trend(18) + search_company(19)
+    version: "1.5.0", // v1.5 — 관세청 수출입실적 get_trade_by_hs(20) + get_trade_unit_price(21)
   },
   {
     capabilities: {
@@ -413,6 +443,10 @@ function extractKeywords(name: string, input: unknown): string[] {
       break;
     case "search_indicator":
       keys = [s(i.query)];
+      break;
+    case "get_trade_by_hs":
+    case "get_trade_unit_price":
+      keys = [s(i.hs), s(i.country)];
       break;
     case "compare_indicators":
       keys = Array.isArray(i.indicator_codes)

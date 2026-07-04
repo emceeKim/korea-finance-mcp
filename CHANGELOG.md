@@ -13,6 +13,20 @@ versioning by [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - ⏳ 시너지 도구 정밀화 (lag 자동 탐지, 3 도구)
 - ⏳ Anthropic MCP Directory 제출 (후순위)
 
+## [1.5.0] — 2026-07-04 🚢 v1.5 — 관세청 수출입실적 2 도구 (20·21)
+
+### Added
+- **`get_trade_by_hs` (20번째 도구)** — 관세청 품목별·국가별 수출입실적 (data.go.kr 1220000, getNitemtradeList).
+  HS(2/4/6/10자리) × 기간을 **월별로 순회 질의**해 `ym`을 질의값('YYYY-MM-01')으로 확정(응답 year 모호성 회피).
+  총계행→`country='ALL'` / 상세행→`statCd`. `imports=true`면 수입. 단위: amount_usd=USD, weight_kg=kg (검증).
+- **`get_trade_unit_price` (21번째 도구)** — 수출단가(USD/kg) = 총계행 expDlr÷expWgt 시계열. (반도체 수출단가 신호용)
+- `src/lib/customs.ts` — 관세청 API 클라이언트. 검증된 python(collectors/customs_trade.py) 로직 포팅.
+  ★ **serviceKey는 Decoding(일반) 키를 단일 인코딩**(URLSearchParams) — Encoding 키 이중 인코딩 WAF 차단 회피.
+  네트워크/타임아웃/5xx 최대 4회 재시도 · 일일 한도(resultCode 22/LIMITED_NUMBER_OF_SERVICE_REQUESTS)→`CustomsLimitError` · 1h 캐시.
+- `tests/regression/17-customs-trade.test.ts` — 회귀 13건(cu-01~11): ym 확정·ALL/statCd·USD/kg·imports·한도 부분반환·÷0 회피·★단일 인코딩.
+
+### Notes
+- ⚠️ 개발계정 일일 트래픽 한도 존재 — 본 도구는 **탐색·소량·월간 갱신용**. 5년 대량 백필은 로컬 배치(collectors/customs_trade.py) 유지.
 ## [1.4.0] — 2026-06-11 🔎 v1.4 — search_company = 19 도구 (corp_code 자동 해결)
 
 ### Added
