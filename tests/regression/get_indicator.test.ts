@@ -139,3 +139,77 @@ describe("get_indicator — 회귀 5건", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });
+
+// ============================================================
+// v1.9 include_delta (#6~#8) — 직전 발표치 대비 변화
+//   양보 불가: 변화가 작아도 값을 숨기지 않는다(추가 API 호출 0, meta 플래그만).
+// ============================================================
+describe("get_indicator — include_delta 회귀 3건", () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    ecos.clearEcosCache();
+  });
+
+  it("#6: include_delta=true → 직전값·변화율 meta 포함 (추가 API 호출 0)", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeEcosResponse([
+        { TIME: "202403", DATA_VALUE: "3.00" },
+        { TIME: "202404", DATA_VALUE: "3.50" },
+      ]),
+    );
+    const result = await executeGetIndicator({
+      indicator_code: "722Y001",
+      cycle: "M",
+      include_delta: true,
+    });
+    assertStandardResponse(result);
+    expect(mockFetch).toHaveBeenCalledTimes(1); // 델타 때문에 추가 호출하지 않는다
+    const meta = (result as { meta?: Record<string, unknown> }).meta!;
+    expect(meta.previous_period).toBe("202403");
+    expect(meta.previous_value).toBe(3);
+    expect(meta.change_abs).toBe(0.5);
+    expect(meta.change_pct).toBeCloseTo(16.6667, 3);
+    // 값 자체는 항상 반환
+    expect((result as { data: { value: number } }).data.value).toBe(3.5);
+  });
+
+  it("#7: 변화가 미미해도 값을 절대 숨기지 않는다 (임계치 게이팅은 호출측 몫)", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeEcosResponse([
+        { TIME: "202403", DATA_VALUE: "3.50" },
+        { TIME: "202404", DATA_VALUE: "3.50" },
+      ]),
+    );
+    const result = await executeGetIndicator({
+      indicator_code: "722Y001",
+      cycle: "M",
+      include_delta: true,
+    });
+    const r = result as { data: { value: number } | null; meta?: Record<string, unknown> };
+    expect(r.data).not.toBeNull(); // buildNoData로 둔갑시키지 않음
+    expect(r.data!.value).toBe(3.5);
+    expect(r.meta!.change_pct).toBe(0);
+  });
+
+  it("#8: 직전 유효값 없음 → 추측 대신 delta_note (기본값 false면 델타 필드 자체가 없음)", async () => {
+    mockFetch.mockResolvedValueOnce(makeEcosResponse([{ TIME: "202404", DATA_VALUE: "3.50" }]));
+    const only = await executeGetIndicator({
+      indicator_code: "722Y001",
+      cycle: "M",
+      include_delta: true,
+    });
+    const m1 = (only as { meta?: Record<string, unknown> }).meta!;
+    expect(m1.delta_note).toMatch(/직전 유효 발표치가 없어/);
+    expect(m1.change_pct).toBeUndefined();
+
+    mockFetch.mockResolvedValueOnce(
+      makeEcosResponse([
+        { TIME: "202403", DATA_VALUE: "3.00" },
+        { TIME: "202404", DATA_VALUE: "3.50" },
+      ]),
+    );
+    const off = await executeGetIndicator({ indicator_code: "722Y001", cycle: "M" });
+    const m2 = (off as { meta?: Record<string, unknown> }).meta!;
+    expect(m2.previous_value).toBeUndefined(); // 기본 false — 기존 응답 형태 불변
+  });
+});

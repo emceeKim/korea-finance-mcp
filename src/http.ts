@@ -138,6 +138,29 @@ import {
   executeGetTradeUnitPrice,
   GetTradeUnitPriceInputSchema,
 } from "./tools/get_trade_unit_price.js";
+// 요청 #2·#5 (v1.6): DART 주요계정 배치/다중 — 매출 나우캐스트
+import {
+  dartSingleAccountTool,
+  executeDartSingleAccount,
+  DartSingleAccountInputSchema,
+} from "./tools/dart_single_account.js";
+import {
+  dartMultiAccountTool,
+  executeDartMultiAccount,
+  DartMultiAccountInputSchema,
+} from "./tools/dart_multi_account.js";
+// 요청 #1 (v1.7): 관세청 시군구별 품목별 수출입 — 밀양 kill-switch 통과
+import {
+  getTradeBySigunguTool,
+  executeGetTradeBySigungu,
+  GetTradeBySigunguInputSchema,
+} from "./tools/get_trade_by_sigungu.js";
+// v1.10: KRX ETF 시세 (25번째) — get_stock_price는 ETF 미포함(별도 데이터셋) 갭 해소
+import {
+  getEtfPriceTool,
+  executeGetEtfPrice,
+  GetEtfPriceInputSchema,
+} from "./tools/get_etf_price.js";
 
 // ============================================================
 // 환경변수 로드
@@ -356,6 +379,45 @@ const TOOLS: ToolDefinition[] = [
     execute: async (input) =>
       executeGetTradeUnitPrice(GetTradeUnitPriceInputSchema.parse(input)),
   },
+  // 요청 #2·#5 — DART 주요계정 배치/다중 (매출 나우캐스트). 21 → 23 도구.
+  {
+    name: dartSingleAccountTool.name,
+    title: dartSingleAccountTool.title,
+    description: dartSingleAccountTool.description,
+    inputSchema: dartSingleAccountTool.inputSchema,
+    annotations: dartSingleAccountTool.annotations,
+    execute: async (input) =>
+      executeDartSingleAccount(DartSingleAccountInputSchema.parse(input)),
+  },
+  {
+    name: dartMultiAccountTool.name,
+    title: dartMultiAccountTool.title,
+    description: dartMultiAccountTool.description,
+    inputSchema: dartMultiAccountTool.inputSchema,
+    annotations: dartMultiAccountTool.annotations,
+    execute: async (input) =>
+      executeDartMultiAccount(DartMultiAccountInputSchema.parse(input)),
+  },
+  // 요청 #1 — 시군구별 품목별 수출 (밀양 kill-switch). 23 → 24 도구.
+  {
+    name: getTradeBySigunguTool.name,
+    title: getTradeBySigunguTool.title,
+    description: getTradeBySigunguTool.description,
+    inputSchema: getTradeBySigunguTool.inputSchema,
+    annotations: getTradeBySigunguTool.annotations,
+    execute: async (input) =>
+      executeGetTradeBySigungu(GetTradeBySigunguInputSchema.parse(input)),
+  },
+  // v1.10 — ETF 시세 (GetSecuritiesProductInfoService, get_stock_price와 별개 데이터셋). 24 → 25 도구.
+  {
+    name: getEtfPriceTool.name,
+    title: getEtfPriceTool.title,
+    description: getEtfPriceTool.description,
+    inputSchema: getEtfPriceTool.inputSchema,
+    annotations: getEtfPriceTool.annotations,
+    execute: async (input) =>
+      executeGetEtfPrice(GetEtfPriceInputSchema.parse(input)),
+  },
 ];
 
 // ============================================================
@@ -363,7 +425,7 @@ const TOOLS: ToolDefinition[] = [
 // ============================================================
 function buildServer(): Server {
   const server = new Server(
-    { name: "korea-finance-mcp", version: "1.5.0" }, // v1.5 — 관세청 수출입실적 get_trade_by_hs(20) + get_trade_unit_price(21)
+    { name: "korea-finance-mcp", version: "1.10.0" }, // v1.10 — get_etf_price 신규. 도구 24 → 25
     { capabilities: { tools: {} } },
   );
 
@@ -460,6 +522,13 @@ function extractKeywords(name: string, input: unknown): string[] {
     case "get_trade_unit_price":
       keys = [s(i.hs), s(i.country)];
       break;
+    case "dart_single_account":
+    case "dart_multi_account":
+      keys = Array.isArray(i.corp_codes) ? (i.corp_codes as unknown[]).map((x) => String(x)) : [];
+      break;
+    case "get_trade_by_sigungu":
+      keys = [s(i.sido), s(i.hs), s(i.sigungu)];
+      break;
     case "compare_indicators":
       keys = Array.isArray(i.indicator_codes)
         ? (i.indicator_codes as unknown[]).map((x) => String(x))
@@ -468,6 +537,7 @@ function extractKeywords(name: string, input: unknown): string[] {
     // 주식·공시
     case "get_stock_price":
     case "correlate_macro_stock":
+    case "get_etf_price":
       keys = [s(i.ticker)];
       break;
     case "correlate_stock_realestate":
@@ -497,10 +567,17 @@ function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
     const properties: Record<string, unknown> = {};
     const required: string[] = [];
     for (const [key, value] of Object.entries(shape)) {
-      properties[key] = {
-        type: zodTypeName(value),
-        description: value.description ?? "",
-      };
+      const inner = unwrapZod(value);
+      const description = value.description ?? inner.description ?? "";
+      if (inner instanceof z.ZodArray) {
+        properties[key] = {
+          type: "array",
+          items: { type: zodTypeName(inner.element as z.ZodTypeAny) },
+          description,
+        };
+      } else {
+        properties[key] = { type: zodTypeName(inner), description };
+      }
       if (!value.isOptional()) required.push(key);
     }
     return { type: "object", properties, required };
@@ -508,13 +585,24 @@ function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
   return { type: "object" };
 }
 
+function unwrapZod(s: z.ZodTypeAny): z.ZodTypeAny {
+  let cur: z.ZodTypeAny = s;
+  for (let i = 0; i < 6; i++) {
+    if (cur instanceof z.ZodOptional) cur = cur.unwrap();
+    else if (cur instanceof z.ZodDefault) cur = cur.removeDefault();
+    else if (cur instanceof z.ZodEffects) cur = cur.innerType();
+    else break;
+  }
+  return cur;
+}
+
 function zodTypeName(s: z.ZodTypeAny): string {
-  if (s instanceof z.ZodString) return "string";
-  if (s instanceof z.ZodNumber) return "number";
-  if (s instanceof z.ZodBoolean) return "boolean";
-  if (s instanceof z.ZodEnum) return "string";
-  if (s instanceof z.ZodOptional) return zodTypeName(s.unwrap());
-  if (s instanceof z.ZodDefault) return zodTypeName(s.removeDefault());
+  const inner = unwrapZod(s);
+  if (inner instanceof z.ZodString) return "string";
+  if (inner instanceof z.ZodNumber) return "number";
+  if (inner instanceof z.ZodBoolean) return "boolean";
+  if (inner instanceof z.ZodEnum) return "string";
+  if (inner instanceof z.ZodArray) return "array";
   return "string";
 }
 
@@ -554,7 +642,7 @@ async function main(): Promise<void> {
     res.status(200).json({
       status: "ok",
       service: "korea-finance-mcp",
-      version: "1.5.0", // v1.5 동기화
+      version: "1.10.0", // v1.10 동기화 (package.json·index.ts와 일치)
       tools: TOOLS.length,
       timestamp: new Date().toISOString(),
     });

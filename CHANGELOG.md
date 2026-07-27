@@ -13,6 +13,109 @@ versioning by [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - ⏳ 시너지 도구 정밀화 (lag 자동 탐지, 3 도구)
 - ⏳ Anthropic MCP Directory 제출 (후순위)
 
+## [1.10.0] — 2026-07-25 🆕 v1.10 — get_etf_price 신규 (도구 24 → 25)
+
+### 배경 — 코드 갭 (승인 문제 아님)
+`get_stock_price`(GetStockSecuritiesInfoService)에 ETF 티커(KODEX 200 069500)를 넣으면 에러 없이 **0건**만 반환됨을 실측(2026-07-25). 원인은 승인 상태가 아니라 **코드 자체가 ETF를 다루지 않음** — ETF/ETN/ELW는 완전히 별개 서비스(GetSecuritiesProductInfoService)이고 krx.ts에 그 클라이언트가 없었다.
+
+### Added
+- **`get_etf_price`** (25번째 도구) — KRX ETF 일별 시세. `src/lib/krx.ts`에 `fetchKrxEtfPrice` + `KrxEtfPriceItem` 추가.
+  - 엔드포인트·파라미터·응답필드는 **추측 없이 Swagger UI 실측**(data.go.kr/data/15094806, Base `GetSecuritiesProductInfoService`, 3 오퍼레이션 중 ETF만 구현). 응답 필드에 개별주식과 동일한 8종(basDt·srtnCd·isinCd·itmsNm·clpr·vs·fltRt·mkp·hipr·lopr·trqu·trPrc·mrktTotAmt) + **ETF 고유 5종**(nav·nPptTotAmt·stLstgCnt·bssIdxIdxNm·bssIdxClpr).
+  - 응답 meta에 `tracking_index`(기초지수명) 추가 — ETF의 핵심 식별 정보.
+  - 새 API 키 불필요 — 기존 `DATA_GO_KR_API_KEY`/`KRX_API_KEY` 재사용(동일 서비스그룹 1160100).
+- 회귀 5건(etf-01~05). 전체 **21파일 157건 통과**, typecheck·build exit 0.
+
+### ⚠️ 알려진 제약 — 계정 승인 대기 (코드와 무관)
+이 서비스(15094806 증권상품시세정보)는 주인님 data.go.kr 계정에서 **활용신청 전**이라, 코드는 완성됐지만 신청 완료 전까지 라이브 호출은 실패한다(심의유형은 자동승인이라 신청 클릭만으로 즉시 활성화). 응답 envelope(`response.header`/`body`)는 자매 서비스(주식시세정보)와 동일 공공데이터 표준을 따른다고 보고 구현했으며, **신청 완료 후 첫 라이브 호출로 재검증 필요**(상세: `wiki/korea-finance-mcp/upgrade-request-2026-07-25-triage.md`).
+
+같은 날 실측된 다른 서비스 상태(참고, 코드 변경 불필요 — 전부 승인 대기 문제):
+- 🔴 `금융위원회_지수시세정보`(15094807, `get_market_index`) — 코드는 이미 존재, 미신청이 오늘 403 원인.
+- ✅ `금융위원회_주식시세정보`(15094808, `get_stock_price`) — 신청 완료(삼성전자 실조회 확인).
+
+## [1.9.0] — 2026-07-25 📦 v1.9 — 배치 조회 2종 + include_delta (도구 24 유지)
+
+### 근거 — 텔레메트리 실측 (`kfin_tool_calls`, 최근 30일 ~5,155콜)
+업그레이드 요청서(2026-07-25)는 `get_trade_by_hs`·`get_stock_price` 배치를 P0로 요청했으나, 실측 호출 분포는 달랐다:
+`get_realestate_price` 1,693(33%·최다) · `get_trade_by_sigungu` 582 · `track_apartment_trend` 506 · `get_market_index` 495 — **요청서 대상 2종은 합계 8.8%(453콜)에 불과**.
+→ 요청서의 *패턴*(엔티티 순회)은 옳으나 *대상*이 틀렸다고 판단, 실측 상위 2종에 먼저 적용.
+
+### Added
+- **`get_realestate_price` + `region_codes[]`** (2~5개) — 지역 순회를 1콜로 축약. 이 도구는 기간 범위가 없어 "시군구 × 월" 이중 순회가 발생했고(7/12 하루 1,386콜), 그중 **지역 축**을 배치화. 월 축은 기존대로 `track_apartment_trend` 담당(역할 분리 유지).
+  - 배치 응답은 `regions[{region_code, region_name, data_count, trades[]}]`로 **지역별 분리 보존** — 어느 지역이 0건인지 식별 가능해야 환각을 막는다.
+  - 지역별 INFO-200은 경고로 흡수하고 계속, 그 외 에러는 전파(WO-024 패턴 유지).
+- **`get_trade_by_sigungu` + `hs_codes[]`** (2~5개) — HS 순회를 1콜로 축약(7/19 하루 477콜).
+  - 일일 한도는 **계정 단위**이므로 도달 시 남은 HS를 시도하지 않고 즉시 전체 중단 + 부분 반환. `meta.per_hs`로 HS별 `months_queried`·`row_count`를 분리 노출(전역 `limit_reached` 하나로는 어느 HS가 완전한지 알 수 없음).
+  - **총 호출수 가드** `SIGUNGU_MAX_TOTAL_CALLS=60` — (HS×월)이 곱으로 늘어 타임아웃·한도 소진을 유발하므로 사전 거부.
+- **`get_indicator` + `include_delta`** — 직전 발표치 대비 `previous_value`·`change_abs`·`change_pct`를 meta에 포함. 이미 조회하는 12개월 윈도의 행을 재사용하므로 **추가 API 호출 0**.
+  - ⚠️ 요청서의 "임계치 미만이면 미반환(`no_change`)" 설계는 **채택하지 않음** — 값이 존재하는데 서버가 숨기면 `buildNoData()`(데이터 없음)의 의미를 오염시키고 환각방지 §6("사용자가 진실을 알아야 함")과 충돌. healthcheck_warning과 동일하게 **meta 플래그로만** 싣고 값은 항상 반환한다. 임계치 게이팅은 호출 측(cron) 몫.
+
+### 설계 노트 (양보 불가)
+- **상호배타를 최상위 `z.refine()`으로 걸지 않았다** — `index.ts`의 간이 `zodToJsonSchema`는 `instanceof z.ZodObject`만 처리하므로 `.refine()`을 쓰면 스키마가 `ZodEffects`가 되어 **파라미터가 통째로 광고되지 않는다**(v1.6.1 배열 버그와 동일 계열). 스키마는 평범한 ZodObject로 두고 런타임에서 검증.
+- 도구 수 **24 유지** — 신규 도구 아닌 스키마 확장("89개 실패 교훈" 준수). 단일 모드 응답 형태는 100% 불변(기존 회귀 전부 통과).
+
+### Tests
+회귀 11건 추가(re-20~23 · sg-08~11 · include_delta #6~8). 전체 **20파일 152건 통과**(141 → 152), typecheck·build exit 0.
+
+### 미채택 / 보류 (요청서 대비)
+- §3.4 `get_dashboard` categories 필터 — 보류. `KNOWN_INDICATORS`가 **4건뿐**이라(4개 카테고리에 1:1 분산) 필터링할 대상이 없다. 선행 과제는 필터가 아니라 **지표 사전 4→12 확장(ECOS 실측 검증 필요)**.
+- §3.5 해외 매크로(`get_global_indicator`) — 미채택. FRED 연동은 `spread_invest/upgrade-request-export-spread-v2.md` §6(P4)에 이미 계획되어 중복이며(겹치는 시리즈는 WTI 하나), 범용 해외 거시는 기존 공개 FRED MCP 재사용이 합리적.
+- §3.6 수급(`get_investor_trend`) — 현재 형태 미채택. `excluded-tools.md` §3.3에 `get_investor_flow`로 이미 v3.1 보류 등재됨. 순매수만 분리하고 공매도·신용잔고는 `-api-research.md` 작성 후 재상정.
+
+### Known (미수정, 별건)
+- `src/lib/krx.ts`에 관세청 `CustomsLimitError`에 해당하는 **일일 한도 타입 에러가 없다**. 현재는 단일 호출이라 잘 드러나지 않으나, 종목 배치(§3.2)를 도입하면 부분 반환이 불가능해 전량 실패한다 → 배치 전 선행 보완 필요.
+
+## [1.8.0] — 2026-07-16 📈 v1.8 — 수출단가 → 수입단가 대칭화 (수출 스프레드 입력 레그)
+
+### Added
+- **`get_trade_unit_price` + `imports`** — 기존 수출단가 도구에 `imports?:boolean`(기본 false) 추가. `imports=true`면 단가 = 총계행 **impDlr ÷ impWgt**(원재료 수입단가). 수출 스프레드(마진)의 **입력 레그**를 대칭으로 확보 — output(수출)단가 − Σw·input(수입)단가 계산의 전제.
+  - 데이터 이미 확보: `lib/customs.ts`가 `imp_dlr`·`imp_wgt`를 파싱 중이라 추가 소스·키 불필요(기존 관세청 Decoding 키 재사용).
+  - meta에 `direction`(수출/수입)·`basis`(방향별 산식) 노출. 중량=0 월은 ÷0 회피·경고(추측 금지 유지).
+  - 도구 수 불변(**24 유지**) — 신규 도구 아닌 기존 확장("89개 실패 교훈" 준수).
+- 회귀 2건(cu-12 수입단가·cu-13 수입중량0). 전체 20파일 141건 통과. 금지어 스캔 0건.
+
+### 관련 (미포함 — 후속 P0)
+- `get_commodity_price`·`compute_spread`·`get_sector_template`은 FRED/EIA 무료키·sector_template seed 미확보로 **보류**. 상세: `spread_invest/upgrade-request-export-spread-v2.md`.
+- Supabase `exim_0003_spread_rebuild` 적용됨(signal_ledger 재생성 + company_hs·sector_template + fin.cogs·spine.sector). ※ MCP는 DB리스라 이 스키마와 직접 결합 없음.
+
+## [1.7.0] — 2026-07-05 🏭 v1.7 — 시군구별 품목별 수출입 (24, 요청 #1) · 밀양 kill-switch 통과
+
+### Added
+- **`get_trade_by_sigungu` (24번째)** — 관세청 시군구별 품목별 수출입 (data.go.kr #15134343, sigunguperprlstperacrs/getSigunguPerPrlstPerAcrs).
+  시도(sido) 지정→시군구별 분해, 월별 순회, sigungu 필터. ★수출=제조장소 기준→공장 소재 시군구 귀속.
+  **kill-switch 통과(실측)**: 경남 190230 2025.05 밀양=32,451천USD, 마스킹 없음·경남 1위(삼양 밀양공장).
+- lib/customs.ts: fetchSigunguTrade + resolveSidoCode(시도 이름/코드) + KNOWN_SIDO.
+- 회귀 12건(sg·rs). 전체 20파일 통과.
+
+### 제약 (요청서 대비 — 중요)
+- HS **6단위만**(10자리 불가) → 10자리 입력은 앞 6자리 롤업(190230). #0.2 '10자리' 미충족.
+- **중량 없음**(금액·건수만) → #0.3 'weight' 미충족. 물량 3분해는 get_trade_by_hs(전국 raw USD+kg)로 보완.
+- 금액 단위 **천USD 추정** — 절대금액은 get_trade_by_hs와 교차검증 권장.
+## [1.6.2] — 2026-07-05 📐 v1.6.2 — DART 누계(cumulative_krw) 노출 (나우캐스트 정합)
+
+### Fixed
+- **의미 오류(라이브 발견)**: DART 주요계정은 분기·반기 손익에서 thstrm_amount에 *해당 분기(3M)*를 준다. 나우캐스트는 *누계*가 핵심인데 도구가 분기값만 노출 → 삼양 2025 3분기 632B(분기)만 나오고 AT-1 누계 1,714,106,512,699 미충족.
+- 검산: 삼양 2024 연간(11011)=1,728,015,003,746(정상) / 2025 3분기(11014) 분기 632B + 반기누계 ≈ 9개월 누계 1,714B.
+- 수정: DartAccountItem에 thstrm_add_amount·frmtrm_add_amount 추가. 두 도구가 amount_krw(당기)와 **cumulative_krw(누계)** + prev_cumulative_krw(전기 누계) 동시 반환. 연간·재무상태표는 cumulative_krw=null.
+- AT-1 회귀를 cumulative_krw=1,714,106,512,699로 갱신. 전체 19파일 통과.
+## [1.6.1] — 2026-07-05 🐛 v1.6.1 — 배열 입력 도구 복구 (zodToJsonSchema)
+
+### Fixed
+- **치명 버그**: 간이 zodToJsonSchema가 `z.array()`를 'string'으로 광고 → 클라이언트가 배열 인자를 문자열로 전송 → 모든 배열 입력 도구(dart_single_account·dart_multi_account·compare_indicators)가 'Expected array, received string'으로 실패.
+  실측: dart_single_account 라이브 호출 시 재현.
+- zodToJsonSchema에 ZodArray→{type:'array',items} + ZodEffects/Default/Optional unwrap 추가. 배열 필드 정상 광고 확인(dist 검증).
+- DART 도구 corp_codes·accounts를 z.preprocess로 **문자열/배열 양쪽 수용**(콤마·공백 분리) — 클라이언트 강제 문자열에도 강건.
+- 회귀 +3(da-07a/b/c). 전체 19파일/129 통과.
+## [1.6.0] — 2026-07-05 📊 v1.6 — DART 주요계정 배치/다중 (22·23) + 나우캐스트 대비
+
+### Added
+- **`dart_single_account` (22번째)** — 단일회사 '주요계정'(fnlttSinglAcnt)을 corp_codes[] 배치로 순회, 매출액·영업이익만 슬림 반환. fnlttSinglAcntAll(전체계정 수백행) 토큰 폭발 회피. consolidated(연결/개별) fs_div 필터.
+- **`dart_multi_account` (23번째)** — 다중회사(fnlttMultiAcnt) 1회 호출 동시 비교. 라면 3사·화장품 N사 업종 비교용.
+- `src/lib/dart.ts`: fetchDartSingleAccount·fetchDartMultiAccount + DartAccountItem + parseKrwAmount(콤마→number, 빈/'-'→null).
+- `tests/regression/18-dart-accounts.test.ts` — 회귀 12건(da·dm·pk). AT-1: 삼양 매출 1,714,106,512,699 파싱 검증.
+- `scripts/probe-datago.py` — data.go.kr 범용 진단 프로브(관세청/KOTRA 신규 API 필드 확인용, 승인 후 실행).
+
+### Notes
+- DART는 기존 DART_API_KEY로 동작 — 신규 활용신청 0건. 관세청 시군구/10일잠정/관세환율 + KOTRA 수입규제는 별도 활용신청 필요(샘플 응답 확보 후 포팅).
 ## [1.5.0] — 2026-07-04 🚢 v1.5 — 관세청 수출입실적 2 도구 (20·21)
 
 ### Added

@@ -35,6 +35,14 @@ export const GetIndicatorInputSchema = z.object({
     .describe(
       "(선택) 항목 코드 1. 통계 코드가 다항목일 때만 필요 (예: 환율 통계의 통화 코드).",
     ),
+  include_delta: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "true면 직전 발표치 대비 변화를 meta에 포함(previous_value·change_abs·change_pct). " +
+        "⚠️ 값 자체는 변화 크기와 무관하게 항상 반환한다 — 임계치 판정·게이팅은 호출 측 몫.",
+    ),
 });
 
 export type GetIndicatorInput = z.infer<typeof GetIndicatorInputSchema>;
@@ -144,6 +152,42 @@ export async function executeGetIndicator(
       `값 ${value} ${known.unit}은(는) ${known.name} 예상범위 ` +
       `${known.expected_range[0]}~${known.expected_range[1]} 밖입니다. ` +
       `다항목 통계 + item_code1 또는 단위 확인 필요.`;
+  }
+
+  // ============================================================
+  // include_delta — 직전 발표치 대비 변화 (조회 윈도 안에 이미 있는 행을 재사용, 추가 API 호출 0)
+  //
+  // 설계 원칙(양보 불가): 변화가 작아도 **값을 숨기지 않는다**.
+  //   "임계치 미만이면 미반환"은 데이터가 없는 게 아니라 있는 값을 서버가 감추는 것이라
+  //   buildNoData()의 의미(데이터 없음)를 오염시키고 환각방지 §6("사용자가 진실을 알아야 함")과 충돌한다.
+  //   → healthcheck_warning과 동일하게 meta 플래그로만 싣는다(WO-070 패턴).
+  // ============================================================
+  if (validated.include_delta) {
+    let prevValue: number | null = null;
+    let prevPeriod: string | null = null;
+    for (let i = rows.length - 2; i >= 0; i--) {
+      const candidate = parseEcosValue(rows[i]!.DATA_VALUE);
+      if (candidate !== null) {
+        prevValue = candidate;
+        prevPeriod = rows[i]!.TIME;
+        break;
+      }
+    }
+    if (prevValue === null) {
+      extraMeta["delta_note"] =
+        "조회 윈도 내 직전 유효 발표치가 없어 변화율 계산 불가 (추측 금지 — 빈 값 유지).";
+    } else {
+      extraMeta["previous_period"] = prevPeriod;
+      extraMeta["previous_value"] = prevValue;
+      extraMeta["change_abs"] = Math.round((value - prevValue) * 1e6) / 1e6;
+      extraMeta["change_pct"] =
+        prevValue === 0
+          ? null
+          : Math.round(((value - prevValue) / Math.abs(prevValue)) * 100 * 1e4) / 1e4;
+      if (prevValue === 0) {
+        extraMeta["delta_note"] = "직전 발표치가 0이라 변화율(%) 정의 불가 — change_abs만 사용.";
+      }
+    }
   }
 
   return buildResponse<EcosIndicatorPoint>({

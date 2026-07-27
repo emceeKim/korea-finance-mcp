@@ -1,6 +1,6 @@
 {
   "name": "korea-finance-mcp",
-  "version": "1.5.0",
+  "version": "1.10.0",
   "description": "Korea Finance MCP ??ECOS · Real Estate · DART · KRX. Korea's first legally-safe (Capital Markets Act compliant) MCP server with 15 tools + 2 synergy tools (Korea-unique).",
   "type": "module",
   "main": "dist/index.js",
@@ -26,6 +26,7 @@
     "test:watch": "vitest",
     "test:regression": "vitest run tests/regression",
     "test:e2e": "vitest run tests/e2e",
+    "smoke:customs": "tsx scripts/smoke-customs.ts",
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "npm run build && npm run typecheck && npm run test:regression"
   },
