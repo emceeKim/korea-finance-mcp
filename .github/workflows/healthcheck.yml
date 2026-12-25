@@ -1,0 +1,31 @@
+# korea-finance-mcp — 운영 서버 일일 점검
+#
+# 매일 한 번 모든 도구를 실제로 호출해 오류와 틀린 값(환율 범위 이탈 등)을 찾는다.
+# 이상이 있으면 이 작업이 실패하고, GitHub가 이 파일의 일정을 마지막으로 수정한 계정에 실패 메일을 보낸다.
+# API 키는 필요 없다 (공개 서버를 외부에서 호출).
+#
+# 참고: 예약 실행은 기본 브랜치에 있을 때만 동작하고, 저장소에 60일간 활동이 없으면 GitHub가 끈다.
+
+name: healthcheck
+
+on:
+  schedule:
+    - cron: "17 1 * * *" # 매일 10:17 (한국 시간)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: 운영 서버 전 도구 점검
+    if: github.repository == 'emceeKim/korea-finance-mcp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: 전 도구 호출 및 값 검사
+        run: node scripts/healthcheck.mjs
