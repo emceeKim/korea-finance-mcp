@@ -22,9 +22,9 @@ import {
 } from "../lib/realestate.js";
 
 export const GetRealEstatePriceInputSchema = z.object({
-  region_code: z.string().regex(/^\d{5}$/, "region_code는 5자리 법정동코드 (예: 11680 강남구)"),
-  year_month: z.string().regex(/^\d{6}$/, "year_month는 YYYYMM 형식 (예: 202405)"),
-  property_type: z.enum(["apt", "villa", "house"]).optional().default("apt"),
+  region_code: z.string().regex(/^\d{5}$/, "region_code는 5자리 법정동코드 (예: 11680 강남구)").describe("법정동코드 앞 5자리 (시군구, 예: 11680 강남구)"),
+  year_month: z.string().regex(/^\d{6}$/, "year_month는 YYYYMM 형식 (예: 202405)").describe("계약 월 YYYYMM (예: 202405)"),
+  property_type: z.enum(["apt", "villa", "house"]).optional().default("apt").describe("apt: 아파트(기본) / villa: 연립다세대 / house: 단독다가구"),
 });
 
 export type GetRealEstatePriceInput = z.infer<typeof GetRealEstatePriceInputSchema>;
@@ -34,10 +34,10 @@ export const getRealEstatePriceTool = {
   title: "Korea Real Estate Transaction Price (RTMS)",
   description: [
     "한국 부동산 실거래가 조회 (국토부 RTMS).",
-    "입력: region_code (5자리 법정동, KNOWN_REGIONS 사전 매핑 필수)",
+    "입력: region_code (법정동코드 앞 5자리, 전국 시군구)",
     "      year_month (YYYYMM)",
     "      property_type (apt|villa|house, default apt)",
-    "출력: 단지명·면적·가격·거래일·층 (⚠️ 동·호수·지번 자동 제거)",
+    "출력: 단지명·면적·가격·거래일·층·지번 (⚠️ 동·호수 자동 제거)",
     "데이터 출처: data.go.kr (공공 무료, 영업일 +30~60일 신고 의무)",
   ].join("\n"),
   inputSchema: GetRealEstatePriceInputSchema,

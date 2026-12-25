@@ -14,16 +14,19 @@
 import { z } from "zod";
 import { buildResponse, buildNoData } from "../lib/response.js";
 import {
+  KRX_STOCK_SOURCE_URL,
   fetchKrxStockPrice,
+  krxDateToIso,
+  resolveKrxRange,
   type KrxStockPriceItem,
 } from "../lib/krx.js";
 import { findTicker, validateTicker } from "../lib/stock-dictionaries.js";
 import type { ToolResponse } from "../types.js";
 
 export const GetStockPriceInputSchema = z.object({
-  ticker: z.string().regex(/^\d{6}$/, "ticker는 6자리 숫자 (예: 005930 삼성전자)"),
+  ticker: z.string().regex(/^\d{6}$/, "ticker는 6자리 숫자 (예: 005930 삼성전자)").describe("KRX 종목코드 6자리 (예: 005930 삼성전자)"),
   start: z.string().regex(/^\d{8}$/).optional().describe("YYYYMMDD. 기본 = end - 30일"),
-  end: z.string().regex(/^\d{8}$/).optional().describe("YYYYMMDD. 기본 = 직전 영업일"),
+  end: z.string().regex(/^\d{8}$/).optional().describe("YYYYMMDD. 기본 = 어제"),
 });
 
 export type GetStockPriceInput = z.infer<typeof GetStockPriceInputSchema>;
@@ -54,24 +57,13 @@ interface StockPriceMeta {
   healthcheck_warning?: string;
 }
 
-function defaultDateRange(): { start: string; end: string } {
-  const now = new Date();
-  const end = new Date(now.getTime() - 24 * 3600 * 1000); // 어제
-  const start = new Date(end.getTime() - 30 * 24 * 3600 * 1000); // 31일 전
-  const fmt = (d: Date): string =>
-    `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
-  return { start: fmt(start), end: fmt(end) };
-}
-
 export async function executeGetStockPrice(
   input: GetStockPriceInput,
 ): Promise<ToolResponse<KrxStockPriceItem[]>> {
   const validated = GetStockPriceInputSchema.parse(input);
   validateTicker(validated.ticker);
 
-  const { start: defStart, end: defEnd } = defaultDateRange();
-  const start = validated.start ?? defStart;
-  const end = validated.end ?? defEnd;
+  const { start, end } = resolveKrxRange(validated.start, validated.end);
 
   const knownTicker = findTicker(validated.ticker);
 
@@ -84,7 +76,7 @@ export async function executeGetStockPrice(
   if (items.length === 0) {
     return buildNoData({
       source: "KRX (공공데이터포털 경유)",
-      source_url: "https://www.data.go.kr/data/15094775/openapi.do",
+      source_url: KRX_STOCK_SOURCE_URL,
       last_updated_at: new Date().toISOString(),
       warnings: [
         `ticker ${validated.ticker} 기간 ${start}~${end} 시세 0건.`,
@@ -107,8 +99,8 @@ export async function executeGetStockPrice(
 
   return buildResponse<KrxStockPriceItem[]>({
     source: "KRX (공공데이터포털 경유)",
-    source_url: "https://www.data.go.kr/data/15094775/openapi.do",
-    last_updated_at: new Date().toISOString(),
+    source_url: KRX_STOCK_SOURCE_URL,
+    last_updated_at: krxDateToIso(latest.basDt),
     data: items,
     meta: meta as unknown as Record<string, unknown>,
   });

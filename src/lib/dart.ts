@@ -230,7 +230,7 @@ export async function fetchDartDisclosure(
 
   const url = `${DART_ENDPOINTS.disclosure_list}?${params.toString()}`;
   // 캐시 키에 API 키 노출 X (코드 시그니처 #6)
-  const cacheKey = `disclosure|${opts.corp_code ?? "all"}|${opts.bgn_de}|${opts.end_de}|${opts.pblntf_ty ?? ""}|${opts.page_no ?? 1}`;
+  const cacheKey = `disclosure|${opts.corp_code ?? "all"}|${opts.bgn_de}|${opts.end_de}|${opts.pblntf_ty ?? ""}|${opts.page_no ?? 1}|${opts.page_count ?? 100}`;
 
   const cached = DART_CACHE.get(cacheKey);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {

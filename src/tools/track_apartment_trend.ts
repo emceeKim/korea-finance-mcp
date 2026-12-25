@@ -38,26 +38,26 @@ function isValidYm(ym: string): boolean {
   return month >= 1 && month <= 12;
 }
 
-// ⚠️ 순수 ZodObject 유지 — superRefine/ZodEffects 금지.
-//    index.ts·http.ts의 zodToJsonSchema가 `instanceof z.ZodObject`로 properties를 추출하므로
-//    ZodEffects로 감싸면 클라이언트에 입력 필드가 노출되지 않음 (사일런트 실패).
 //    기간 도메인 검증은 execute 내부에서 z.ZodError throw (correlate_* 기존 패턴).
 export const TrackApartmentTrendInputSchema = z.object({
   region_code: z
     .string()
-    .regex(/^\d{5}$/, "region_code는 5자리 법정동코드 (예: 11680 강남구)"),
+    .regex(/^\d{5}$/, "region_code는 5자리 법정동코드 (예: 11680 강남구)")
+    .describe("법정동코드 앞 5자리 (시군구, 예: 11680 강남구)"),
   apt_name: z
     .string()
     .trim()
-    .min(1, "apt_name은 단지명 부분일치 검색어 (예: 래미안)"),
-  start_period: z.string().regex(YM_REGEX, "start_period는 YYYYMM 형식 (예: 202501)"),
-  end_period: z.string().regex(YM_REGEX, "end_period는 YYYYMM 형식 (예: 202605)"),
+    .min(1, "apt_name은 단지명 부분일치 검색어 (예: 래미안)")
+    .describe("단지명 부분일치 검색어 (예: 래미안)"),
+  start_period: z.string().regex(YM_REGEX, "start_period는 YYYYMM 형식 (예: 202501)").describe("시작 월 YYYYMM (예: 202501)"),
+  end_period: z.string().regex(YM_REGEX, "end_period는 YYYYMM 형식 (예: 202605)").describe("종료 월 YYYYMM (예: 202605). 최대 24개월"),
   area: z
     .number()
     .positive("area는 전용면적 ㎡ (양수). ±2㎡ 허용 범위로 필터")
-    .optional(),
+    .optional()
+    .describe("(선택) 전용면적 ㎡. ±2㎡ 범위로 필터 (예: 84)"),
   // WO-122: 연립다세대(예: 제주 정원파인즈 시리즈)도 추적 가능하도록 유형 추가
-  property_type: z.enum(["apt", "villa", "house"]).optional().default("apt"),
+  property_type: z.enum(["apt", "villa", "house"]).optional().default("apt").describe("apt: 아파트(기본) / villa: 연립다세대 / house: 단독다가구"),
 });
 
 export type TrackApartmentTrendInput = z.infer<typeof TrackApartmentTrendInputSchema>;

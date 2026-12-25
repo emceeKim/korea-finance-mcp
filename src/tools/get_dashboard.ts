@@ -17,10 +17,10 @@
  */
 
 import { z } from "zod";
-import { fetchEcosStatistic, parseEcosValue } from "../lib/ecos.js";
+import { fetchEcosStatistic, isEcosNoDataError, parseEcosValue } from "../lib/ecos.js";
 import { buildResponse, buildNoData } from "../lib/response.js";
 import { computeRecentPeriod, ecosTimeToIso } from "./get_indicator.js";
-import { KNOWN_INDICATORS } from "./search_indicator.js";
+import { itemName, KNOWN_INDICATORS, rangeWarning } from "../lib/known-indicators.js";
 import type { EcosCycle, EcosIndicatorPoint, ToolResponse } from "../types.js";
 
 // ============================================================
@@ -79,6 +79,7 @@ export async function executeGetDashboard(
 
   const points: EcosIndicatorPoint[] = [];
   const skipped_codes: string[] = [];
+  const rangeWarnings: string[] = [];
 
   for (let i = 0; i < KNOWN_INDICATORS.length; i++) {
     const ind = KNOWN_INDICATORS[i]!;
@@ -95,10 +96,10 @@ export async function executeGetDashboard(
         cycle,
         startDate,
         endDate,
+        itemCode1: ind.default_item_code1,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (/INFO-200|해당하는 데이터가 없습니다/.test(message)) {
+      if (isEcosNoDataError(err)) {
         // 해당 코드만 skip, 다른 코드 계속
         skipped_codes.push(ind.code);
         if (i < KNOWN_INDICATORS.length - 1) {
@@ -123,11 +124,14 @@ export async function executeGetDashboard(
       points.push({
         indicator_code: lastValid.STAT_CODE,
         indicator_name: lastValid.STAT_NAME,
+        ...(itemName(lastValid) && { item_name: itemName(lastValid) }),
         period: lastValid.TIME,
         value,
         unit: lastValid.UNIT_NAME ?? ind.unit,
         cycle,
       });
+      const outOfRange = rangeWarning(ind.code, ind.default_item_code1, value, lastValid.TIME);
+      if (outOfRange) rangeWarnings.push(outOfRange);
     }
 
     // rate-limit (마지막 호출 후엔 불필요)
@@ -147,6 +151,15 @@ export async function executeGetDashboard(
   // last_updated_at = 각 지표 period ISO 중 가장 최신 (API 응답값 기반)
   const allIsos = points.map((p) => ecosTimeToIso(p.period, p.cycle));
   const lastIso = [...allIsos].sort().reverse()[0]!;
+  const warnings = [
+    ...(skipped_codes.length > 0
+      ? [
+          `${skipped_codes.length}개 지표(${skipped_codes.join(", ")})는 최신 데이터 없음 — skip. ` +
+            "보간·추측하지 않음. 원천 데이터 확인 권장.",
+        ]
+      : []),
+    ...rangeWarnings,
+  ];
 
   return buildResponse<DashboardResult>({
     source: "한국은행 ECOS API (정적 사전, v0.x)",
@@ -162,13 +175,7 @@ export async function executeGetDashboard(
       skipped: skipped_codes.length,
       skipped_codes,
     },
-    warnings:
-      skipped_codes.length > 0
-        ? [
-            `${skipped_codes.length}개 지표(${skipped_codes.join(", ")})는 최신 데이터 없음 — skip. ` +
-              "보간·추측하지 않음. 원천 데이터 확인 권장.",
-          ]
-        : undefined,
+    ...(warnings.length > 0 && { warnings }),
   });
 }
 

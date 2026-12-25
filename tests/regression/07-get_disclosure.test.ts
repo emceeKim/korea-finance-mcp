@@ -81,4 +81,29 @@ describe("get_disclosure 회귀 st-01~02", () => {
     expect(r.data).toBeNull();
     expect(r.warnings?.join("\n")).toContain("0건");
   });
+
+  it("st-02d: 기간 생략·건수 한도 도달을 응답에 알린다 (둘 다 아니면 경고 없음)", async () => {
+    mockFetch.mockResolvedValue([_mockDartDisclosure({})]);
+    const base = { corp_code: "00126380", start: "20250101" };
+    const cut = await executeGetDisclosure(GetDisclosureInputSchema.parse({ ...base, limit: 1 }));
+    expect(cut.warnings).toHaveLength(2);
+    expect(cut.warnings![0]).toMatch(/^종료일을 지정하지 않아 20250101~\d{8}/);
+    expect(cut.warnings![1]).toContain("더 있을 수 있으니");
+    const full = await executeGetDisclosure(GetDisclosureInputSchema.parse({ ...base, end: "20251231" }));
+    expect(full.warnings).toBeUndefined();
+  });
+
+  it("st-02e: limit이 다르면 캐시를 공유하지 않는다", async () => {
+    const { fetchDartDisclosure: real } = await vi.importActual<typeof import("../../src/lib/dart.js")>("../../src/lib/dart.js");
+    const counts: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      counts.push(new URL(url).searchParams.get("page_count"));
+      return new Response(JSON.stringify({ status: "000", message: "", list: [] }));
+    });
+    const opts = { corp_code: "00126380", bgn_de: "20250101", end_de: "20251231", api_key: "k" };
+    await real({ ...opts, page_count: 5 });
+    await real({ ...opts, page_count: 50 });
+    vi.unstubAllGlobals();
+    expect(counts).toEqual(["5", "50"]);
+  });
 });

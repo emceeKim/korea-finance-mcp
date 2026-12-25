@@ -7,6 +7,46 @@ versioning by [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **원/달러 환율 오답 (199.35원)** — `731Y001`에는 43개 통화가 들어 있는데 항목코드 없이 조회해 다른 통화 값이 나갔다.
+  대표 지표 4종에 대표 항목코드를 등록하고 `get_indicator`·`get_timeseries`·`compare_indicators`·`get_dashboard`·
+  상관계수 도구 모두에 적용. 주기를 생략하면 지표의 제공 주기(환율은 일별)를 사용.
+- **KRX 도구 전부 HTTP 400** — 공공데이터포털의 이전 주소가 폐기되어 현재 버전(`_V3`)으로 이전.
+  오류에 업스트림 사유코드를 표시하고, 연결 실패·5xx는 재시도, 여러 페이지는 끝까지 수집, 형식이 바뀌면 0건 대신 오류로 알림.
+  주식·지수 도구의 출처 링크가 다른 데이터셋을 가리키던 것도 수정.
+- **부동산원(R-ONE) 지수 도구가 항상 "데이터 없음"** — 응답 구조와 지역 번호를 잘못 알고 있었다 (`get_housing_index`,
+  `get_jeonse_ratio`, `correlate_macro_realestate`, `correlate_stock_realestate`). 실제 응답 구조로 해석하고, 지역은 통계표의
+  지역 *이름*으로 찾아 응답에서 다시 확인. 전세가율 통계표를 `A_2024_00033`(평균월세보증금)에서 `A_2024_00072`(전세가율)로 교체.
+  결측을 0으로 채우던 것도 제외로 변경.
+- **M2가 항상 누락** — 폐기된 `101Y004`를 `161Y006`(항목 `BBHA00`)으로 교체.
+- 상관계수 도구가 5개월을 넘는 기간에서 주가를 100거래일까지만 쓰던 문제, 종료일 당일이 빠지던 문제.
+- 입력 스키마 — `.refine()`을 쓰는 공시·지분 도구의 인자가 클라이언트에 보이지 않고, 배열 인자가 문자열로 표시되던 문제.
+  필수 여부·허용값·형식·기본값까지 전달 (`zod-to-json-schema`).
+- `compare_indicators` — 항목이 섞인 지표는 값을 고르지 않고 비워 두며, 1000건을 넘어 잘리면 일부만 비교하지 않고 중단.
+- `get_stock_price`·`get_market_index` — 종료일만 주면 시작일이 종료일보다 늦어지던 문제, 응답 기준일이 실제 거래일이 아닌 조회 시각이던 문제.
+  KOSPI200은 정식 지수명(`코스피 200`)으로 조회.
+- `get_disclosure` — `limit`을 바꿔도 이전 결과가 나오던 문제. 더 많은 공시가 있을 수 있으면 응답에 안내.
+- 깨진 JSON 요청의 본문과 세션 원본 ID가 서버 로그에 남던 문제, User-Agent 원문이 저장되던 문제(제품명만 저장).
+- npm으로 설치한 `korea-finance-mcp` 명령이 실행되지 않던 문제.
+- 조회 결과가 없을 때 오류 대신 "데이터 없음"과 올바른 주기·코드를 안내.
+- 응답 머리말의 기준일과 본문 JSON이 한 줄로 붙던 문제.
+- 운영 기록 — 데이터 없음이 1건으로, 비교·공시 도구의 조회 조건이 빈 값으로 기록되던 문제.
+
+### Added
+- 일일 자동 점검 (`scripts/healthcheck.mjs`, `.github/workflows/healthcheck.yml`) — 전 도구를 실제 호출해 오류와 이상값을 감지.
+- 값이 통상 범위를 벗어나거나 여러 항목이 섞이면 응답에 경고 표시. 응답에 `item_name`(예: 원/미국달러) 추가.
+- `search_indicator` 검색 대상 23종으로 확대 (금리·환율·주가지수·물가·GDP·경상수지 등) + `item_code1` 제공.
+- 요청 한도 초과를 `RATE_LIMITED`로 기록 (IP당 분당 1건).
+- `migrations/002_metrics_columns_and_retention.sql` — 90일 지난 운영 기록 자동 삭제.
+
+### Changed
+- 요청 한도 기본값 30 → 120회/분/IP.
+- `get_disclosure`의 `start`·`end`가 선택 인자로 변경 (미지정 시 최근 90일, 응답에 조회 기간 명시).
+- `PRIVACY.md` — 실제 저장 항목(조회 조건 포함)과 보관 기간(90일)에 맞게 정정.
+- 상관계수·부동산 지수 도구의 `region`·`macro_code` 허용값을 입력 스키마에 표시.
+- `/healthz`와 MCP 서버 버전을 `package.json`에서 읽음.
+- 자기 자신을 참조하던 의존성(`korea-finance-mcp`) 제거, 취약점이 있던 간접 의존성 갱신.
+
 ### Planned
 - ⏳ DS005 주요사항보고서 도구 2종 — CB/BW 발행결정 + 유상·무상증자 결정 (발행가·전환가액·증자비율 정형 조회)
 - ⏳ Cloudflare proxy + ALLOWED_HOSTS 활성화 (uptime 7일 후)

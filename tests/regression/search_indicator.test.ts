@@ -116,11 +116,13 @@ describe("search_indicator — 회귀 5건", () => {
     expect(cpiItem!.cycle).toBe("M");
     expect(cpiItem!.name).toContain("소비자물가지수");
 
-    // M2 101Y004 (ECOS 검증 통과)
+    // M2 161Y006 — 이전 코드 101Y004는 ECOS에서 폐기됨 (2026-12-25 실조회 INFO-200)
     const m2 = await executeSearchIndicator({ query: "M2", limit: 10 });
     assertStandardResponse(m2);
-    const m2Item = m2.data!.find((r) => r.code === "101Y004");
-    expect(m2Item, "101Y004 매칭").toBeDefined();
+    expect(m2.data!.map((r) => r.code), "폐기 코드 미노출").not.toContain("101Y004");
+    const m2Item = m2.data!.find((r) => r.code === "161Y006");
+    expect(m2Item, "161Y006 매칭").toBeDefined();
+    expect(m2Item!.item_code1).toBe("BBHA00");
     expect(m2Item!.cycle).toBe("M");
     expect(m2Item!.name).toContain("M2");
 
