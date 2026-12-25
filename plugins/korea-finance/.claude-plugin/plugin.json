@@ -1,6 +1,6 @@
 {
   "name": "korea-finance",
-  "description": "한국 금융 데이터 MCP — ECOS 거시 5종 + 부동산 4종 + 시너지 (v2.0 라이브, Fly.io 호스팅)",
+  "description": "한국 금융 데이터 MCP — 거시(ECOS)·부동산(국토부·R-ONE)·공시(DART)·주식(KRX)·수출입(관세청)",
   "version": "0.2.0",
   "author": {
     "name": "MC AI Labs",

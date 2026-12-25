@@ -1,17 +1,18 @@
 # korea-finance-mcp
 
-> **한국 첫 자본시장법-안전 금융 MCP. 1인 운영. 19 도구. 시너지 2종 (한국 유일).**
-> *The first Korea-finance MCP that's legally safe to deploy. 1-person operated. 19 tools. 2 Korea-unique synergy tools.*
+> **한국 첫 자본시장법-안전 금융 MCP. 1인 운영. 21 도구. 시너지 2종 (한국 유일).**
+> *The first Korea-finance MCP that's legally safe to deploy. 1-person operated. 21 tools. 2 Korea-unique synergy tools.*
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![MCP](https://img.shields.io/badge/MCP-compatible-blue)
-![Tools](https://img.shields.io/badge/tools-19-brightgreen)
+![Tools](https://img.shields.io/badge/tools-21-brightgreen)
 ![Korea Finance](https://img.shields.io/badge/data-Korea_Finance-red)
-![Status](https://img.shields.io/badge/status-Public_v1.4-blue)
+![Status](https://img.shields.io/badge/status-Public_v1.5-blue)
 
-한국은행 ECOS · 국토부 RTMS · 한국부동산원 R-ONE · DART · KRX 통합 + ⭐⭐ **시너지 도구 2종 (외국 MCP 진입 불가)** + *자본시장법 4종 미등록 영구 잠금* + 환각 방지 6중 안전망.
+한국은행 ECOS · 국토부 RTMS · 한국부동산원 R-ONE · DART · KRX · 관세청 통합 + ⭐⭐ **시너지 도구 2종 (외국 MCP 진입 불가)** + *자본시장법 4종 미등록 영구 잠금* + 환각 방지 6중 안전망.
 
-**🎉 v1.4 Release** (2026-06-11) — `search_company`: 회사명 → DART corp_code 검색 (전체 ~10만 기업, 24h 캐시). 19/19 도구.
+**🎉 v1.5 Release** (2026-07-04) — 관세청 수출입 2도구: `get_trade_by_hs`(품목·국가별 수출입실적) + `get_trade_unit_price`(수출단가). 21/21 도구.
+**v1.4** (2026-06-11) — `search_company`: 회사명 → DART corp_code 검색 (전체 ~10만 기업, 24h 캐시). 19/19 도구.
 **v1.3** (2026-06-11) — `track_apartment_trend`: 단지 실거래 추세 시계열 (면적대별 월별 집계 + 전월 대비 변동률) + RTMS 파서 근본 수정 + 세션 자동복구(404)·타임아웃 견고화.
 **v1.2** (2026-05-31) — 전국 250개 시군구 지원 + 지번·층 공개 (정부 RTMS 수준 정렬).
 **v1.1** (2026-05-31) — DART DS004 지분공시 2 도구 (5% 룰 + 임원·주요주주).
@@ -49,7 +50,7 @@
    https://korea-finance-mcp-divine-hillside-8872.fly.dev/mcp
    ```
 3. 새 채팅 → `korea-finance MCP의 get_indicator로 722Y001 (한국 기준금리) 조회`
-4. **2.5% (한국은행 기준금리)** 즉시 응답 ✅
+4. **한국은행 기준금리** 즉시 응답 ✅
 
 ### 🅱️ Claude Code / Cursor / 기타 MCP 클라이언트
 
@@ -70,14 +71,14 @@
 git clone https://github.com/emceeKim/korea-finance-mcp.git
 cd korea-finance-mcp
 npm install
-cp .env.example .env  # ECOS_API_KEY, DATA_GO_KR_API_KEY, DART_API_KEY 등록
+cp .env.example .env  # ECOS_API_KEY, DATA_GO_KR_API_KEY, RONE_API_KEY, DART_API_KEY 등록
 npm run build
 npm start  # 또는 npm run start:http for remote deployment
 ```
 
 ---
 
-## 🎯 19 도구 (한 화면 요약)
+## 🎯 21 도구 (한 화면 요약)
 
 | 카테고리 | 도구 | 데이터원 | 차별화 |
 |---|---|---|---|
@@ -85,7 +86,8 @@ npm start  # 또는 npm run start:http for remote deployment
 | **부동산 (5)** | `get_realestate_price` / `get_housing_index` / `get_jeonse_ratio` / **`track_apartment_trend`** 🆕 v1.3 / **`correlate_macro_realestate`** ⭐ | 국토부 RTMS + R-ONE | 정부 RTMS 공개 정책 준수 — 지번·층 공개, 동·호 마스킹 (정부 기준 동일) |
 | **주식 (6)** | `get_disclosure` / `get_financials` / `get_stock_price` / `get_market_index` / **`correlate_macro_stock`** ⭐ / **`correlate_stock_realestate`** ⭐⭐ | DART + KRX | **한국 유일** 시너지 (외국 MCP 진입 불가) |
 | **지분공시 (2)** v1.1 | `get_major_holdings` (5% 룰) / `get_executive_holdings` (임원·주요주주) | DART DS004 | 자본시장법 §147~149 *조회만*, 해석·예측 X |
-| **기업 검색 (1)** 🆕 v1.4 | `search_company` — 회사명 → corp_code | DART corpCode (~10만 기업) | KNOWN_COMPANIES 한계 해소 — 에이전트 도구 체인 무단절 |
+| **수출입 (2)** 🆕 v1.5 | `get_trade_by_hs` / `get_trade_unit_price` | 관세청 수출입무역통계 | HS 부호 × 월 × 국가, USD·kg 단위 명시 |
+| **기업 검색 (1)** v1.4 | `search_company` — 회사명 → corp_code | DART corpCode (~10만 기업) | KNOWN_COMPANIES 한계 해소 — 에이전트 도구 체인 무단절 |
 
 #### 🆕 v1.3 `track_apartment_trend` 사용 예
 > "제주시(50110) 정원파인즈 단지의 최근 2년 매매 추이를 보여줘" → 면적대별 월별 {거래건수·평균가·최저/최고가(만원)} + 직전월 대비 변동률(%). 최근 1~2개월은 RTMS 신고기한(30일) 미경과 warning 자동 포함. *과거 실거래 집계만 — 예측·전망·추천 0건.*
@@ -115,8 +117,9 @@ npm start  # 또는 npm run start:http for remote deployment
 
 ## ✅ 운영 중 보안 (v1.0 Public 기준)
 
-- ✅ Rate limit: 30 req/분/IP (`-32029` JSON-RPC 표준 에러)
-- ✅ 세션 max age: 30분 자동 정리 (메모리 누수 방지)
+- ✅ Rate limit: 120 req/분/IP (`-32029` JSON-RPC 표준 에러, `RATE_LIMIT_PER_MIN`으로 조정)
+- ✅ 일일 자동 점검: 모든 도구를 매일 1회 실제 호출해 오류·이상값 감지 (`.github/workflows/healthcheck.yml`)
+- ✅ 세션 유휴 30분 자동 정리 (메모리 누수 방지)
 - ✅ API 키 5중 방어 (.env + .gitignore + Fly.io secrets + grep 검증 + git history clean)
 - ✅ HTTPS 강제 (Fly.io 기본)
 - ✅ Stateful 세션 UUID (cryptographically random)
@@ -153,6 +156,7 @@ ETF Insight의 "내부 두뇌"이자 한국 AI 금융 분석의 "외부 표준" 
 - 한국부동산원 R-ONE — https://www.r-one.co.kr/
 - DART OpenDART — https://opendart.fss.or.kr/
 - KRX — http://data.krx.co.kr/
+- 관세청 수출입무역통계 — https://www.data.go.kr
 
 ## 라이선스
 
@@ -160,11 +164,10 @@ ETF Insight의 "내부 두뇌"이자 한국 AI 금융 분석의 "외부 표준" 
 
 ## 🔒 Privacy Policy (요약)
 
-본 MCP 서버는 **익명화 통계만 수집**합니다 (호출 도구명·시각·응답시간·결과코드·입력해시·국가). 사용자 식별 정보·입력 본문·응답 본문은 *저장하지 않습니다*.
+본 MCP 서버는 **호출 통계와 조회 조건**을 저장합니다 (도구명·시각·응답시간·결과코드·결과 건수·클라이언트 종류·세션 해시, 그리고 지역·단지명·종목·회사명·지표·HS 부호 등 입력한 조회 조건). 대화 내용·응답 본문·IP 주소는 저장하지 않습니다. *검색어에 개인정보를 넣지 마십시오.*
 
 - 보관 기간: 90일 (자동 삭제)
 - 사용 목적: 도구 개선 + Rate limit 정책 설계만
-- GDPR / PIPA 비식별 통계 범주 준수
 
 전체 정책: [PRIVACY.md](./PRIVACY.md) · 보안 신고: [SECURITY.md](./SECURITY.md) · 행동 강령: [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) · 변경 이력: [CHANGELOG.md](./CHANGELOG.md)
 
@@ -257,6 +260,7 @@ curl https://<app-name>.fly.dev/healthz
 | `HOST` | `0.0.0.0` | Fly.io 필수 |
 | `ALLOWED_HOSTS` | (없음) | DNS rebinding 방어. 콤마 구분. 비우면 자동 비활성 |
 | `ECOS_API_KEY` | (필수) | ECOS Open API 인증키 |
+| `RATE_LIMIT_PER_MIN` | `120` | IP당 분당 요청 한도 |
 
 ## 운영자
 
