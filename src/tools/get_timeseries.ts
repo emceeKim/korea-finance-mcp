@@ -14,7 +14,14 @@
  */
 
 import { z } from "zod";
-import { fetchEcosStatistic, parseEcosValue } from "../lib/ecos.js";
+import { fetchEcosStatistic, isEcosNoDataError, parseEcosValue } from "../lib/ecos.js";
+import {
+  itemName,
+  mixedItemsWarning,
+  noDataHints,
+  rangeWarning,
+  resolveItemCode,
+} from "../lib/known-indicators.js";
 import { buildResponse, buildNoData } from "../lib/response.js";
 import { ecosTimeToIso } from "./get_indicator.js";
 import type { EcosCycle, EcosIndicatorPoint, ToolResponse } from "../types.js";
@@ -47,7 +54,10 @@ export const GetTimeseriesInputSchema = z.object({
   item_code1: z
     .string()
     .optional()
-    .describe("(선택) 항목 코드 1 — 다항목 통계에서만 필요."),
+    .describe(
+      "(선택) 항목 코드 1 — search_indicator 결과의 item_code1을 사용. " +
+        "미지정 시 대표 지표는 대표 항목(731Y001이면 원/미국달러)을 조회.",
+    ),
 });
 
 export type GetTimeseriesInput = z.infer<typeof GetTimeseriesInputSchema>;
@@ -87,25 +97,35 @@ export async function executeGetTimeseries(
   const validated = GetTimeseriesInputSchema.parse(input);
 
   // period 형식 ↔ cycle 정합성 (입력 검증 2차 방어선, 환각 방지 5규칙 #3)
-  validatePeriodFormat(validated.cycle, validated.start);
-  validatePeriodFormat(validated.cycle, validated.end);
+  validatePeriodFormat(validated.cycle, validated.start, "start");
+  validatePeriodFormat(validated.cycle, validated.end, "end");
 
-  const raw = await fetchEcosStatistic({
-    statCode: validated.indicator_code,
-    cycle: validated.cycle,
-    startDate: validated.start,
-    endDate: validated.end,
-    itemCode1: validated.item_code1,
-  });
-
-  const rows = raw.StatisticSearch?.row ?? [];
-  if (rows.length === 0) {
-    return buildNoData({
+  const code = validated.indicator_code;
+  const itemCode1 = resolveItemCode(code, validated.item_code1);
+  const noData = () =>
+    buildNoData({
       source: "한국은행 ECOS API",
       source_url: "https://ecos.bok.or.kr/api/",
       last_updated_at: new Date().toISOString(),
+      warnings: noDataHints(code, validated.cycle),
     });
+
+  let raw;
+  try {
+    raw = await fetchEcosStatistic({
+      statCode: code,
+      cycle: validated.cycle,
+      startDate: validated.start,
+      endDate: validated.end,
+      itemCode1,
+    });
+  } catch (err) {
+    if (isEcosNoDataError(err)) return noData();
+    throw err; // 인증·한도·네트워크 오류는 그대로 노출
   }
+
+  const rows = raw.StatisticSearch?.row ?? [];
+  if (rows.length === 0) return noData();
 
   // 시계열 파싱 — 빈 값은 skip (보간·추측 금지)
   const points: EcosIndicatorPoint[] = [];
@@ -120,6 +140,7 @@ export async function executeGetTimeseries(
     points.push({
       indicator_code: row.STAT_CODE,
       indicator_name: row.STAT_NAME,
+      ...(itemName(row) && { item_name: itemName(row) }),
       period: row.TIME,
       value,
       unit: row.UNIT_NAME ?? "",
@@ -128,13 +149,21 @@ export async function executeGetTimeseries(
     lastValidTime = row.TIME;
   }
 
-  if (points.length === 0) {
-    return buildNoData({
-      source: "한국은행 ECOS API",
-      source_url: "https://ecos.bok.or.kr/api/",
-      last_updated_at: new Date().toISOString(),
-    });
-  }
+  if (points.length === 0) return noData();
+
+  const totalRows = raw.StatisticSearch?.list_total_count ?? rows.length;
+  const rangeWarnings = points.map((p) => rangeWarning(code, itemCode1, p.value, p.period));
+  const warnings = [
+    skipped > 0
+      ? `시계열 중 ${skipped}건의 빈 값(DATA_VALUE='-' 또는 빈 문자열)을 skip함. ` +
+        "보간·추측하지 않음. 원천 데이터 확인 권장."
+      : undefined,
+    totalRows > rows.length
+      ? `전체 ${totalRows}건 중 앞의 ${rows.length}건만 표시했습니다. 이후 시점은 기간을 나눠 조회하세요.`
+      : undefined,
+    mixedItemsWarning(code, rows),
+    rangeWarnings.find((w) => w !== undefined),
+  ].filter((w): w is string => w !== undefined);
 
   return buildResponse<EcosIndicatorPoint[]>({
     source: "한국은행 ECOS API",
@@ -142,7 +171,7 @@ export async function executeGetTimeseries(
     last_updated_at: ecosTimeToIso(lastValidTime, validated.cycle as EcosCycle),
     data: points,
     meta: {
-      total_rows_in_window: raw.StatisticSearch?.list_total_count ?? rows.length,
+      total_rows_in_window: totalRows,
       returned: points.length,
       skipped_null_values: skipped,
       query_window: {
@@ -151,13 +180,7 @@ export async function executeGetTimeseries(
         cycle: validated.cycle,
       },
     },
-    warnings:
-      skipped > 0
-        ? [
-            `시계열 중 ${skipped}건의 빈 값(DATA_VALUE='-' 또는 빈 문자열)을 skip함. ` +
-              "보간·추측하지 않음. 원천 데이터 확인 권장.",
-          ]
-        : undefined,
+    ...(warnings.length > 0 && { warnings }),
   });
 }
 
@@ -174,7 +197,7 @@ export async function executeGetTimeseries(
  * - S: YYYY + 'S' + 1~2 (예: 2024S1)
  * - Y: YYYY (4자리 숫자)
  */
-function validatePeriodFormat(cycle: string, period: string): void {
+function validatePeriodFormat(cycle: string, period: string, field: "start" | "end"): void {
   const patterns: Record<string, RegExp> = {
     D: /^\d{8}$/,
     M: /^\d{6}$/,
@@ -187,10 +210,14 @@ function validatePeriodFormat(cycle: string, period: string): void {
     throw new Error(`[get_timeseries] 알 수 없는 cycle: ${cycle}`);
   }
   if (!expected.test(period)) {
-    throw new Error(
-      `[get_timeseries] period '${period}'가 cycle '${cycle}' 형식과 맞지 않음. ` +
-        `기대 형식: ${expected.source}. ` +
-        "예: M='YYYYMM' (202401), D='YYYYMMDD' (20240101), Q='YYYYQq' (2024Q1).",
-    );
+    throw new z.ZodError([
+      {
+        code: "custom",
+        path: [field],
+        message:
+          `[get_timeseries] period(${field}) '${period}'가 cycle '${cycle}' 형식과 맞지 않음. ` +
+          "형식: D=20240101, M=202401, Q=2024Q1, S=2024S1, Y=2024.",
+      },
+    ]);
   }
 }

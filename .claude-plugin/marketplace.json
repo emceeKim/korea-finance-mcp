@@ -5,14 +5,14 @@
     "email": "mckim890@gmail.com"
   },
   "metadata": {
-    "description": "한국 금융 데이터 MCP — ECOS 거시 5종 + 부동산(RTMS+R-ONE) 4종 (v2.0 라이브)",
+    "description": "한국 금융 데이터 MCP — 거시(ECOS)·부동산(국토부·R-ONE)·공시(DART)·주식(KRX)·수출입(관세청)",
     "version": "0.2.0"
   },
   "plugins": [
     {
       "name": "korea-finance",
       "source": "./plugins/korea-finance",
-      "description": "한국 거시경제(ECOS) + 부동산(국토부 RTMS + R-ONE) 통합 데이터 + 상관계수 시너지 도구. 자본시장법 4종 미등록 명시 + 환각 방지 회귀 38건.",
+      "description": "한국 거시경제(ECOS)·부동산(국토부 RTMS, R-ONE)·공시(DART)·주식(KRX)·수출입(관세청) 데이터와 상관계수 도구. 주문·추천·예측 도구는 제공하지 않음.",
       "version": "0.2.0",
       "author": {
         "name": "MC AI Labs",

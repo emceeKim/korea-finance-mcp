@@ -1,7 +1,7 @@
 {
   "name": "korea-finance-mcp",
   "version": "1.5.0",
-  "description": "Korea Finance MCP ??ECOS · Real Estate · DART · KRX. Korea's first legally-safe (Capital Markets Act compliant) MCP server with 15 tools + 2 synergy tools (Korea-unique).",
+  "description": "Korea Finance MCP — ECOS · Real Estate · DART · KRX · Customs. Public-API data only (no trading, recommendation, or forecast tools): 21 tools including 3 correlation tools.",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -66,8 +66,8 @@
     "dotenv": "^16.4.5",
     "express": "^4.21.0",
     "express-rate-limit": "^7.4.0",
-    "korea-finance-mcp": "^1.0.0",
-    "zod": "^3.23.0"
+    "zod": "^3.23.0",
+    "zod-to-json-schema": "^3.25.2"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

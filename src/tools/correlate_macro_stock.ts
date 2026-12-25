@@ -16,18 +16,18 @@
 
 import { z } from "zod";
 import { buildResponse } from "../lib/response.js";
-import { fetchEcosStatistic, parseEcosValue } from "../lib/ecos.js";
+import { aggregationNotice, fetchMacroMonthly } from "../lib/macro-monthly.js";
+import { findKnownIndicator, MACRO_CODE_DESCRIPTION, MACRO_CODE_SCHEMA } from "../lib/known-indicators.js";
 import { fetchKrxStockPrice } from "../lib/krx.js";
-import { KNOWN_INDICATORS } from "./search_indicator.js";
 import { findTicker, validateTicker } from "../lib/stock-dictionaries.js";
 import type { ToolResponse } from "../types.js";
 
 export const CorrelateMacroStockInputSchema = z.object({
-  macro_code: z.string().min(1).describe("ECOS 통계 코드 (KNOWN_INDICATORS 사전)"),
-  ticker: z.string().regex(/^\d{6}$/, "ticker는 6자리 숫자"),
-  start: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM"),
-  end: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM"),
-  lag_months: z.number().int().min(0).max(24).optional().default(6),
+  macro_code: MACRO_CODE_SCHEMA.describe(MACRO_CODE_DESCRIPTION),
+  ticker: z.string().regex(/^\d{6}$/, "ticker는 6자리 숫자").describe("KRX 종목코드 6자리 (예: 005930 삼성전자)"),
+  start: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM").describe("시작 월 YYYY-MM (예: 2025-01)"),
+  end: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM").describe("종료 월 YYYY-MM (예: 2025-01)"),
+  lag_months: z.number().int().min(0).max(24).optional().default(6).describe("거시지표가 앞서는 개월 수 (0~24, 기본 6)"),
 });
 
 export type CorrelateMacroStockInput = z.infer<typeof CorrelateMacroStockInputSchema>;
@@ -110,7 +110,7 @@ export async function executeCorrelateMacroStock(
   validateTicker(validated.ticker);
 
   // KNOWN_INDICATORS 검증 (추측 금지)
-  const macroMeta = KNOWN_INDICATORS.find((i) => i.code === validated.macro_code);
+  const macroMeta = findKnownIndicator(validated.macro_code);
   if (!macroMeta) {
     throw new z.ZodError([
       {
@@ -123,16 +123,11 @@ export async function executeCorrelateMacroStock(
   const knownTicker = findTicker(validated.ticker);
   const lag = validated.lag_months ?? 6;
 
-  // ECOS macro 호출 (월간 우선)
+  // ECOS macro 호출 (월별, 일별 지표는 월평균)
   const startYM = validated.start.replace("-", "");
   const endYM = validated.end.replace("-", "");
-  const macroRaw = await fetchEcosStatistic({
-    statCode: validated.macro_code,
-    cycle: macroMeta.cycle,
-    startDate: startYM,
-    endDate: endYM,
-    itemCode1: macroMeta.default_item_code1,
-  });
+  const notice = aggregationNotice(macroMeta);
+  const macroPoints = await fetchMacroMonthly(macroMeta, startYM, endYM);
   await new Promise((r) => setTimeout(r, 250));
 
   // KRX 주가 호출 (일간)
@@ -143,17 +138,6 @@ export async function executeCorrelateMacroStock(
     bgnDt: startYmd,
     endDt: endYmd,
   });
-
-  // ECOS rows → {date,value}
-  const macroPoints: Array<{ date: string; value: number }> = (
-    macroRaw.StatisticSearch?.row ?? []
-  )
-    .map((r) => {
-      const v = parseEcosValue(r.DATA_VALUE);
-      if (v === null || !/^\d{6}$/.test(r.TIME)) return null;
-      return { date: `${r.TIME.substring(0, 4)}-${r.TIME.substring(4, 6)}`, value: v };
-    })
-    .filter((x): x is { date: string; value: number } => x !== null);
 
   // KRX rows → 월간
   const stockMonthly = stockDailyToMonthly(krxRaw);
@@ -189,7 +173,7 @@ export async function executeCorrelateMacroStock(
         stock_series: stockMonthly,
         notes: MANDATORY_NOTES_MS,
       },
-      warnings: ["3개월 이상 데이터 필요"],
+      warnings: ["3개월 이상 데이터 필요", ...notice],
     });
   }
 
@@ -216,6 +200,7 @@ export async function executeCorrelateMacroStock(
       aligned_pairs: aligned,
       notes: MANDATORY_NOTES_MS,
     },
+    ...(notice.length > 0 && { warnings: notice }),
     meta: {
       analysis_method: "Pearson correlation",
       stock_aggregation: "monthly_mean(close_price)",

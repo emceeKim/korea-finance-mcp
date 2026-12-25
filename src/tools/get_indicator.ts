@@ -9,9 +9,16 @@
  */
 
 import { z } from "zod";
-import { fetchEcosStatistic, parseEcosValue } from "../lib/ecos.js";
+import { fetchEcosStatistic, isEcosNoDataError, parseEcosValue } from "../lib/ecos.js";
 import { buildResponse, buildNoData } from "../lib/response.js";
-import { KNOWN_INDICATORS } from "./search_indicator.js";
+import {
+  itemName,
+  knownCycle,
+  mixedItemsWarning,
+  noDataHints,
+  rangeWarning,
+  resolveItemCode,
+} from "../lib/known-indicators.js";
 import type { EcosCycle, EcosIndicatorPoint, ToolResponse } from "../types.js";
 
 // ============================================================
@@ -27,13 +34,17 @@ export const GetIndicatorInputSchema = z.object({
     ),
   cycle: z
     .enum(["D", "M", "Q", "S", "Y"])
-    .default("M")
-    .describe("주기 — D: 일별, M: 월별, Q: 분기별, S: 반기별, Y: 연도별. 기본 'M'."),
+    .optional()
+    .describe(
+      "(선택) 주기 — D: 일별, M: 월별, Q: 분기별, S: 반기별, Y: 연도별. " +
+        "미지정 시 등록 지표는 제공 주기(예: 환율 D, 기준금리 M), 그 외는 M.",
+    ),
   item_code1: z
     .string()
     .optional()
     .describe(
-      "(선택) 항목 코드 1. 통계 코드가 다항목일 때만 필요 (예: 환율 통계의 통화 코드).",
+      "(선택) 항목 코드 1 (예: 731Y001의 '0000003' 원/유로). search_indicator 결과의 item_code1을 사용. " +
+        "미지정 시 대표 지표는 대표 항목(731Y001이면 원/미국달러)을 조회.",
     ),
 });
 
@@ -75,87 +86,69 @@ export async function executeGetIndicator(
 ): Promise<ToolResponse<EcosIndicatorPoint>> {
   const validated = GetIndicatorInputSchema.parse(input);
 
-  // ============================================================
-  // WO-070 (2026-05-25): KNOWN_INDICATORS 매칭 시 default_item_code1 자동 부착.
-  //
-  // 통념파괴: "LLM이 알아서 item_code1을 추론하면 된다" → 틀림. 그러면 우리 시스템의
-  //   "추측 금지 + KNOWN_INDICATORS 정적 사전" 헌법이 무력화된다. **서버 측에서**
-  //   다항목 통계를 식별·자동 부착하고, 응답값이 현실범위 밖이면 경고로 차단해야 진짜 차별화.
-  // ============================================================
-  const known = KNOWN_INDICATORS.find((k) => k.code === validated.indicator_code);
-  const effectiveItemCode1 =
-    validated.item_code1 ?? (known?.multi_item ? known.default_item_code1 : undefined);
-  const autoAttached = !validated.item_code1 && effectiveItemCode1 !== undefined;
+  const code = validated.indicator_code;
+  const cycle: EcosCycle = validated.cycle ?? knownCycle(code) ?? "M";
+  const itemCode1 = resolveItemCode(code, validated.item_code1);
 
   // 조회 기간 — 최근 12개 단위로 조회 후 가장 최신값 선택
-  const { startDate, endDate } = computeRecentPeriod(validated.cycle);
+  const { startDate, endDate } = computeRecentPeriod(cycle);
 
-  const raw = await fetchEcosStatistic({
-    statCode: validated.indicator_code,
-    cycle: validated.cycle,
-    startDate,
-    endDate,
-    itemCode1: effectiveItemCode1,
-  });
-
-  const rows = raw.StatisticSearch?.row ?? [];
-  if (rows.length === 0) {
-    return buildNoData({
+  const noData = () =>
+    buildNoData({
       source: "한국은행 ECOS API",
       source_url: "https://ecos.bok.or.kr/api/",
       last_updated_at: new Date().toISOString(),
+      warnings: noDataHints(code, cycle),
     });
+
+  let raw;
+  try {
+    raw = await fetchEcosStatistic({
+      statCode: code,
+      cycle,
+      startDate,
+      endDate,
+      itemCode1,
+    });
+  } catch (err) {
+    if (isEcosNoDataError(err)) return noData();
+    throw err; // 인증·한도·네트워크 오류는 그대로 노출
   }
+
+  const rows = raw.StatisticSearch?.row ?? [];
+  if (rows.length === 0) return noData();
 
   // 최신 행 = 배열 마지막 (ECOS는 오름차순 반환)
   const latest = rows[rows.length - 1]!;
   const value = parseEcosValue(latest.DATA_VALUE);
-
-  if (value === null) {
-    return buildNoData({
-      source: "한국은행 ECOS API",
-      source_url: "https://ecos.bok.or.kr/api/",
-      last_updated_at: new Date().toISOString(),
-    });
-  }
+  if (value === null) return noData();
 
   const point: EcosIndicatorPoint = {
     indicator_code: latest.STAT_CODE,
     indicator_name: latest.STAT_NAME,
+    ...(itemName(latest) && { item_name: itemName(latest) }),
     period: latest.TIME,
     value,
     unit: latest.UNIT_NAME ?? "",
-    cycle: validated.cycle as EcosCycle,
+    cycle,
   };
 
-  // WO-070 healthcheck: KNOWN_INDICATORS expected_range 검증
-  const outOfRange =
-    known?.expected_range !== undefined &&
-    (value < known.expected_range[0] || value > known.expected_range[1]);
-
-  const extraMeta: Record<string, unknown> = {};
-  if (autoAttached) {
-    extraMeta["auto_attached_item_code1"] = effectiveItemCode1;
-    extraMeta["auto_attached_reason"] =
-      "다항목 통계 — KNOWN_INDICATORS default_item_code1 자동 부착";
-  }
-  if (outOfRange && known?.expected_range) {
-    extraMeta["healthcheck_warning"] =
-      `값 ${value} ${known.unit}은(는) ${known.name} 예상범위 ` +
-      `${known.expected_range[0]}~${known.expected_range[1]} 밖입니다. ` +
-      `다항목 통계 + item_code1 또는 단위 확인 필요.`;
-  }
+  const warnings = [
+    mixedItemsWarning(code, rows),
+    rangeWarning(code, itemCode1, value, latest.TIME),
+  ].filter((w): w is string => w !== undefined);
 
   return buildResponse<EcosIndicatorPoint>({
     source: "한국은행 ECOS API",
     source_url: "https://ecos.bok.or.kr/api/",
-    last_updated_at: ecosTimeToIso(latest.TIME, validated.cycle),
+    last_updated_at: ecosTimeToIso(latest.TIME, cycle),
     data: point,
     meta: {
       total_rows_in_window: raw.StatisticSearch?.list_total_count ?? rows.length,
       query_window: { startDate, endDate },
-      ...extraMeta,
+      item_code1: itemCode1 ?? null,
     },
+    ...(warnings.length > 0 && { warnings }),
   });
 }
 

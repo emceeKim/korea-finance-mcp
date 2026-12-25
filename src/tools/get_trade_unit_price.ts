@@ -25,9 +25,10 @@ import {
 export const GetTradeUnitPriceInputSchema = z.object({
   hs: z
     .string()
-    .regex(/^(\d{2}|\d{4}|\d{6}|\d{10})$/, "hs는 2·4·6·10자리 숫자 (예: 8542)"),
-  start_ym: z.string().regex(/^\d{6}$/, "start_ym은 YYYYMM (예: 202501)"),
-  end_ym: z.string().regex(/^\d{6}$/, "end_ym은 YYYYMM (예: 202505)"),
+    .regex(/^(\d{2}|\d{4}|\d{6}|\d{10})$/, "hs는 2·4·6·10자리 숫자 (예: 8542)")
+    .describe("HS 부호 2·4·6·10자리 숫자 (예: 8542 반도체)"),
+  start_ym: z.string().regex(/^\d{6}$/, "start_ym은 YYYYMM (예: 202501)").describe("시작 월 YYYYMM (예: 202501)"),
+  end_ym: z.string().regex(/^\d{6}$/, "end_ym은 YYYYMM (예: 202505)").describe("종료 월 YYYYMM (예: 202505)"),
 });
 
 export type GetTradeUnitPriceInput = z.infer<typeof GetTradeUnitPriceInputSchema>;

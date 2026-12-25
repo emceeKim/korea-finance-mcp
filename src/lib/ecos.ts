@@ -18,6 +18,22 @@ const ECOS_BASE_URL = process.env.ECOS_BASE_URL ?? "https://ecos.bok.or.kr/api";
 const CACHE_TTL_MS =
   Number(process.env.CACHE_TTL_SECONDS ?? "3600") * 1000;
 
+/** 응답 대기 한도. ECOS가 멈췄을 때 도구 호출이 끝없이 매달리지 않게 한다. */
+const ECOS_TIMEOUT_MS = 15_000;
+
+export interface EcosRow {
+  STAT_CODE: string;
+  STAT_NAME: string;
+  ITEM_CODE1?: string | null;
+  ITEM_NAME1?: string | null;
+  ITEM_CODE2?: string | null;
+  ITEM_NAME2?: string | null;
+  TIME: string;
+  DATA_VALUE: string;
+  UNIT_NAME: string;
+  CYCLE?: string;
+}
+
 /**
  * ECOS API 응답 (Raw). 도구 코드에서 직접 다루지 말 것.
  * 도구는 `EcosIndicatorPoint`로 변환해서 반환.
@@ -25,16 +41,7 @@ const CACHE_TTL_MS =
 export interface EcosRawResponse {
   StatisticSearch?: {
     list_total_count: number;
-    row: Array<{
-      STAT_CODE: string;
-      STAT_NAME: string;
-      ITEM_CODE1?: string;
-      ITEM_NAME1?: string;
-      TIME: string;
-      DATA_VALUE: string;
-      UNIT_NAME: string;
-      CYCLE?: string;
-    }>;
+    row: EcosRow[];
   };
   RESULT?: {
     CODE: string;
@@ -89,9 +96,19 @@ export async function fetchEcosStatistic(params: {
   }
 
   // API 호출
-  const res = await fetch(url, {
-    headers: { Accept: "application/json" },
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(ECOS_TIMEOUT_MS),
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") {
+      throw new Error(`[ecos] 응답 시간 초과 (${ECOS_TIMEOUT_MS / 1000}초) — ${params.statCode}`);
+    }
+    // 원본 오류에는 인증키가 든 URL이 섞일 수 있어 그대로 노출하지 않는다
+    throw new Error(`[ecos] 연결 실패 — ${params.statCode}`);
+  }
   if (!res.ok) {
     throw new Error(
       `[ecos] HTTP ${res.status} ${res.statusText} — ${params.statCode} ${params.startDate}~${params.endDate}`,
@@ -110,6 +127,14 @@ export async function fetchEcosStatistic(params: {
   cache.set(url, { data: json, expiresAt: Date.now() + CACHE_TTL_MS });
 
   return json;
+}
+
+/**
+ * "해당하는 데이터가 없습니다"(INFO-200) 오류인지 판별.
+ * 코드 번호가 아니라 문구로 판별한다 — 한도 초과·인증 오류를 "데이터 없음"으로 숨기지 않기 위함.
+ */
+export function isEcosNoDataError(err: unknown): boolean {
+  return err instanceof Error && err.message.includes("해당하는 데이터가 없습니다");
 }
 
 /**

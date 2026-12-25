@@ -8,6 +8,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { ZodError } from "zod";
 
 const ENABLED = process.env.OPERATIONAL_METRICS_ENABLED === "true";
 const SUPABASE_URL = process.env.SUPABASE_URL ?? "";
@@ -18,7 +19,7 @@ export interface ToolCallEvent {
   tool_name: string;
   /** 입력 키워드 — 공개 정보만 (종목명·지표 코드·지역 코드 등). 사용자 식별 정보 X */
   input_keywords: string[];
-  /** 결과 코드 — "OK" / "INFO-200" / "ERROR_*" */
+  /** 결과 코드 — "OK" / "RATE_LIMITED" / "ERROR_*" (classifyError) */
   result_code: string;
   /** 응답 시간 (ms) */
   response_time_ms: number;
@@ -52,7 +53,7 @@ export async function recordToolCall(event: ToolCallEvent): Promise<void> {
       created_at: new Date().toISOString(),
     };
 
-    await fetch(`${SUPABASE_URL}/rest/v1/kfin_tool_calls`, {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/kfin_tool_calls`, {
       method: "POST",
       headers: {
         apikey: SUPABASE_KEY,
@@ -61,7 +62,9 @@ export async function recordToolCall(event: ToolCallEvent): Promise<void> {
         Prefer: "return=minimal",
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
     });
+    if (!res.ok) process.stderr.write(`[metrics] 저장 실패: HTTP ${res.status}\n`);
   } catch (err) {
     // 메트릭 실패는 서비스 가용성에 영향 0 — silent
     process.stderr.write(`[metrics] swallow: ${String(err).slice(0, 80)}\n`);
@@ -86,21 +89,36 @@ function hashSession(sessionId: string): string {
   return createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
 }
 
+/** 결과 목록이 들어가는 필드명 — 도구별 응답 구조 (`data.<필드>`). */
+const LIST_FIELDS = ["rows", "points", "trades", "series", "indicators", "matches"] as const;
+
 /**
  * 결과 건수 추출 (풍부도). 응답 *본문*은 저장하지 않고 개수만.
- * 배열 길이 / meta.total_trades_matched / data·series 길이 휴리스틱. 불명 시 undefined.
+ * 데이터 없음(data: null)은 0 — "수요는 있는데 데이터가 없는" 지점을 찾는 핵심 신호다.
  */
-function countResults(r: unknown): number | undefined {
-  if (Array.isArray(r)) return r.length;
-  if (r && typeof r === "object") {
-    const o = r as Record<string, unknown>;
-    const m = o.meta as Record<string, unknown> | undefined;
-    if (m && typeof m.total_trades_matched === "number") return m.total_trades_matched;
-    if (Array.isArray(o.data)) return o.data.length;
-    if (Array.isArray(o.series)) return o.series.length;
-    if (Array.isArray(o.results)) return o.results.length;
+export function countResults(r: unknown): number | undefined {
+  if (!r || typeof r !== "object" || !("data" in r)) return undefined;
+  const data = (r as { data: unknown }).data;
+  if (data === null) return 0;
+  if (Array.isArray(data)) return data.length;
+  if (typeof data !== "object") return undefined;
+  for (const field of LIST_FIELDS) {
+    const list = (data as Record<string, unknown>)[field];
+    if (Array.isArray(list)) return list.length;
   }
-  return undefined;
+  return 1; // 단일 값 응답 (get_indicator, 상관계수 등)
+}
+
+/**
+ * 오류 → 결과 코드. 입력 오류는 "어느 인자가 왜" 틀렸는지 남긴다 (예: ERROR_INPUT start:invalid_type).
+ */
+export function classifyError(err: unknown): string {
+  if (err instanceof ZodError) {
+    const issue = err.issues[0];
+    return `ERROR_INPUT ${issue?.path.join(".") || "-"}:${issue?.code ?? "unknown"}`;
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return `ERROR_${message.slice(0, 80)}`;
 }
 
 /**
@@ -138,7 +156,7 @@ export async function withMetrics<T>(
     void recordToolCall({
       tool_name: toolName,
       input_keywords: inputKeywords,
-      result_code: `ERROR_${String(err).slice(0, 40)}`,
+      result_code: classifyError(err),
       response_time_ms: Date.now() - start,
       session_hash,
       client_type,

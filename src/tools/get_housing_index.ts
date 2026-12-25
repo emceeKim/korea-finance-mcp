@@ -16,14 +16,16 @@ import {
   fetchRoneSeries,
   KNOWN_REGIONS_RONE,
   RONE_BASE_URL,
+  RONE_REGION_DESCRIPTION,
+  RONE_REGION_SCHEMA,
   type RoneRegion,
   type RonePoint,
 } from "../lib/rone.js";
 
 export const GetHousingIndexInputSchema = z.object({
-  region: z.string().describe("KNOWN_REGIONS_RONE alias (national/seoul/gangnam/seocho/songpa/incheon/busan/daegu/sejong)"),
-  start_period: z.string().regex(/^\d{6}$/, "start_period는 YYYYMM (예: 202001)"),
-  end_period: z.string().regex(/^\d{6}$/, "end_period는 YYYYMM (예: 202412)"),
+  region: RONE_REGION_SCHEMA.describe(RONE_REGION_DESCRIPTION),
+  start_period: z.string().regex(/^\d{6}$/, "start_period는 YYYYMM (예: 202001)").describe("시작 월 YYYYMM (예: 202401)"),
+  end_period: z.string().regex(/^\d{6}$/, "end_period는 YYYYMM (예: 202412)").describe("종료 월 YYYYMM (예: 202412)"),
 });
 
 export type GetHousingIndexInput = z.infer<typeof GetHousingIndexInputSchema>;
@@ -35,7 +37,7 @@ export const getHousingIndexTool = {
     "한국 주택가격지수 (월간, 한국부동산원 R-ONE).",
     "입력: region (national/seoul/gangnam/seocho/songpa/incheon/busan/daegu/sejong)",
     "      start_period / end_period (YYYYMM)",
-    "출력: 월별 시계열 (지수, 2020=100 기준)",
+    "출력: 월별 시계열 (지수, 기준시점=100 — 기준시점은 R-ONE 통계표에서 확인)",
     "데이터 출처: reb.or.kr (공공 무료, 월말 +15일 발표)",
   ].join("\n"),
   inputSchema: GetHousingIndexInputSchema,
@@ -90,7 +92,8 @@ export async function executeGetHousingIndex(input: GetHousingIndexInput) {
     }
   }
 
-  const lastUpdatedAt = new Date().toISOString();
+  // 기준일 = 가장 최근 데이터의 월 (데이터가 없을 때만 조회 시각)
+  const lastUpdatedAt = points.at(-1)?.date ?? new Date().toISOString();
 
   if (points.length === 0) {
     return buildNoData({

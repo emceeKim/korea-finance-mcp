@@ -19,16 +19,22 @@
 import { z } from "zod";
 import { buildResponse } from "../lib/response.js";
 import { fetchKrxStockPrice } from "../lib/krx.js";
-import { fetchRoneSeries, KNOWN_REGIONS_RONE, type RoneRegion } from "../lib/rone.js";
+import {
+  fetchRoneSeries,
+  KNOWN_REGIONS_RONE,
+  RONE_REGION_DESCRIPTION,
+  RONE_REGION_SCHEMA,
+  type RoneRegion,
+} from "../lib/rone.js";
 import { findTicker, validateTicker } from "../lib/stock-dictionaries.js";
 import type { ToolResponse } from "../types.js";
 
 export const CorrelateStockRealestateInputSchema = z.object({
-  ticker: z.string().regex(/^\d{6}$/, "ticker는 6자리 숫자"),
-  region: z.string().describe("R-ONE 지역 (KNOWN_REGIONS_RONE 사전)"),
-  start: z.string().regex(/^\d{4}-\d{2}$/),
-  end: z.string().regex(/^\d{4}-\d{2}$/),
-  lag_months: z.number().int().min(0).max(12).optional().default(3),
+  ticker: z.string().regex(/^\d{6}$/, "ticker는 6자리 숫자").describe("KRX 종목코드 6자리 (예: 005930 삼성전자)"),
+  region: RONE_REGION_SCHEMA.describe(RONE_REGION_DESCRIPTION),
+  start: z.string().regex(/^\d{4}-\d{2}$/).describe("시작 월 YYYY-MM (예: 2025-01)"),
+  end: z.string().regex(/^\d{4}-\d{2}$/).describe("종료 월 YYYY-MM (예: 2025-01)"),
+  lag_months: z.number().int().min(0).max(12).optional().default(3).describe("주가가 앞서는 개월 수 (0~12, 기본 3)"),
 });
 
 export type CorrelateStockRealestateInput = z.infer<typeof CorrelateStockRealestateInputSchema>;

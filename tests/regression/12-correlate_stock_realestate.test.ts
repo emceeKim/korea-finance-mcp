@@ -85,12 +85,8 @@ describe("correlate_stock_realestate 회귀 st-09 (한국 유일 시너지)", ()
   });
 
   it("st-09b: 미등록 region → ZodError (KNOWN_REGIONS_RONE 강제)", async () => {
-    const input = CorrelateStockRealestateInputSchema.parse({
-      ticker: "005930",
-      region: "fake_region_xyz",
-      start: "2025-01",
-      end: "2026-06",
-    });
+    const input = { ticker: "005930", region: "fake_region_xyz", start: "2025-01", end: "2026-06", lag_months: 0 };
+    expect(() => CorrelateStockRealestateInputSchema.parse(input)).toThrow(z.ZodError);
     await expect(executeCorrelateStockRealestate(input)).rejects.toThrow(z.ZodError);
   });
 

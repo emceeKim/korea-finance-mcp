@@ -1,7 +1,8 @@
 /**
  * korea-finance-mcp — KRX OpenAPI 클라이언트 (공공데이터포털 경유)
  *
- * @see https://www.data.go.kr/data/15094775/openapi.do (주식시세정보)
+ * @see https://www.data.go.kr/data/15094808/openapi.do (금융위원회_주식시세정보)
+ * @see https://www.data.go.kr/data/15094807/openapi.do (금융위원회_지수시세정보)
  * @see wiki/korea-finance-mcp/stock-api-research.md §2
  * @see wiki/korea-finance-mcp/api-key-issuance-guide-stock.md Step 2
  *
@@ -17,19 +18,32 @@ import { z } from "zod";
 // ============================================================
 // Base URL + Endpoints (공공데이터포털 경유)
 // ============================================================
-export const KRX_BASE_URL = "https://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService";
+// 2026-12: 버전 없는 이전 주소(…/1160100/service/…)는 폐기됨 (사유코드 12). 공식 문서의 현재 버전은 V3.
+//   서비스명과 기능명 *모두* `_V3`가 붙는다. 증권상품(ETF)도 같은 규칙:
+//   GetSecuritiesProductInfoService_V3/getETFPriceInfo_V3
+export const KRX_BASE_URL = "https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V3";
 
 export const KRX_ENDPOINTS = {
   /** 일별 주식시세정보 */
-  daily_stock: `${KRX_BASE_URL}/getStockPriceInfo`,
+  daily_stock: `${KRX_BASE_URL}/getStockPriceInfo_V3`,
 } as const;
 
 // 시장지수는 별도 서비스 (공공데이터포털)
-export const KRX_INDEX_BASE_URL = "https://apis.data.go.kr/1160100/service/GetMarketIndexInfoService";
+export const KRX_INDEX_BASE_URL = "https://apis.data.go.kr/1160100/GetMarketIndexInfoService_V3";
 export const KRX_INDEX_ENDPOINTS = {
   /** 주가지수 시세 (KOSPI, KOSDAQ, KOSPI200 등) */
-  index_price: `${KRX_INDEX_BASE_URL}/getStockMarketIndex`,
+  index_price: `${KRX_INDEX_BASE_URL}/getStockMarketIndex_V3`,
 } as const;
+
+/** 데이터 확인용 공식 페이지 — buildResponse의 source_url. */
+export const KRX_STOCK_SOURCE_URL = "https://www.data.go.kr/data/15094808/openapi.do";
+export const KRX_INDEX_SOURCE_URL = "https://www.data.go.kr/data/15094807/openapi.do";
+
+const KRX_TIMEOUT_MS = 15_000;
+/** 연결 실패·시간 초과·5xx만 재시도 (4xx는 다시 불러도 결과가 같다). */
+const KRX_MAX_ATTEMPTS = 3;
+const KRX_PAGE_SIZE = 1000;
+const KRX_MAX_PAGES = 20;
 
 // ============================================================
 // 응답 타입 (공공데이터포털 KRX 응답 그대로)
@@ -45,51 +59,51 @@ export interface KrxStockPriceItem {
   itmsNm: string;
   /** 시장구분 — KOSPI, KOSDAQ, KONEX */
   mrktCtg: "KOSPI" | "KOSDAQ" | "KONEX";
-  /** 종가 */
+  /** 종가 (항상 존재 — 없으면 응답 오류로 처리) */
   clpr: number;
   /** 전일 대비 */
-  vs: number;
+  vs: number | null;
   /** 등락률 (%) */
-  fltRt: number;
+  fltRt: number | null;
   /** 시가 */
-  mkp: number;
+  mkp: number | null;
   /** 고가 */
-  hipr: number;
+  hipr: number | null;
   /** 저가 */
-  lopr: number;
+  lopr: number | null;
   /** 거래량 */
-  trqu: number;
+  trqu: number | null;
   /** 거래대금 */
-  trPrc: number;
+  trPrc: number | null;
   /** 상장주식수 */
-  lstgStCnt: number;
+  lstgStCnt: number | null;
   /** 시가총액 */
-  mrktTotAmt: number;
+  mrktTotAmt: number | null;
 }
 
 export interface KrxMarketIndexItem {
   /** 기준일자 YYYYMMDD */
   basDt: string;
-  /** 지수명 — "코스피", "코스닥", "코스피200" 등 */
+  /** 지수명 — "코스피", "코스닥", "코스피 200" 등 */
   idxNm: string;
   /** 지수 분류 */
   idxCsf: string;
-  /** 종가 */
+  /** 종가 (항상 존재 — 없으면 응답 오류로 처리) */
   clpr: number;
   /** 전일 대비 */
-  vs: number;
+  vs: number | null;
   /** 등락률 % */
-  fltRt: number;
+  fltRt: number | null;
   /** 시가 */
-  mkp: number;
+  mkp: number | null;
   /** 고가 */
-  hipr: number;
+  hipr: number | null;
   /** 저가 */
-  lopr: number;
+  lopr: number | null;
   /** 거래량 */
-  trqu: number;
+  trqu: number | null;
   /** 거래대금 */
-  trPrc: number;
+  trPrc: number | null;
 }
 
 // ============================================================
@@ -100,6 +114,13 @@ export const KRX_INDEX_CODES = {
   KOSDAQ: "코스닥",
   KOSPI200: "코스피200",
 } as const;
+
+/** API 조회용 정식 지수명 — idxNm은 *완전 일치* 검색이라 띄어쓰기까지 같아야 한다 ("코스피200"은 0건). */
+const KRX_INDEX_QUERY_NAMES: Readonly<Record<KrxIndexCode, string>> = {
+  KOSPI: "코스피",
+  KOSDAQ: "코스닥",
+  KOSPI200: "코스피 200",
+};
 
 export type KrxIndexCode = keyof typeof KRX_INDEX_CODES;
 
@@ -129,13 +150,201 @@ export function validateKrxYmd(ymd: string, field: string): void {
 }
 
 // ============================================================
+// 공통 요청 계층 — 재시도·사유코드·페이지·응답 형식 검사
+// ============================================================
+type RawItem = Record<string, unknown>;
+
+/** 공공데이터포털 오류 본문(JSON/XML)에서 사유를 뽑는다. 인증키는 본문에 포함되지 않는다. */
+export function describeDataGoKrError(body: string): string | undefined {
+  const pick = (tag: string): string | undefined =>
+    body.match(new RegExp(`"${tag}"\\s*:\\s*"([^"]*)"`))?.[1] ??
+    body.match(new RegExp(`<${tag}>([^<]*)</${tag}>`))?.[1];
+  const code = pick("returnReasonCode");
+  const reason = [pick("returnAuthMsg"), pick("errMsg")].filter(Boolean).join(" / ");
+  if (!code && !reason) return undefined;
+  const hint =
+    code === "12"
+      ? " → API 주소가 바뀌었을 수 있습니다 (운영자 확인 필요)"
+      : code === "20" || code === "30" || code === "31"
+        ? " → 인증키 또는 활용신청 승인 상태 확인 필요 (운영자)"
+        : code === "22"
+          ? " → 일일 호출 한도 초과"
+          : "";
+  return `사유코드 ${code ?? "?"}: ${reason}${hint}`;
+}
+
+async function requestText(url: string, label: string): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    let failure: string;
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(KRX_TIMEOUT_MS),
+      });
+      const text = await res.text();
+      if (res.ok) return text;
+      const reason = describeDataGoKrError(text);
+      failure = `[krx] HTTP ${res.status} (${label})${reason ? ` — ${reason}` : ""}`;
+      if (res.status < 500) throw new KrxRequestError(failure);
+    } catch (err) {
+      if (err instanceof KrxRequestError) throw err;
+      failure =
+        err instanceof Error && err.name === "TimeoutError"
+          ? `[krx] 응답 시간 초과 (${label}, ${KRX_TIMEOUT_MS / 1000}초)`
+          : `[krx] 연결 실패 (${label})`;
+    }
+    if (attempt >= KRX_MAX_ATTEMPTS) throw new KrxRequestError(failure);
+    await new Promise((r) => setTimeout(r, 400 * attempt));
+  }
+}
+
+class KrxRequestError extends Error {
+  override name = "KrxRequestError";
+}
+
+interface KrxPage {
+  items: RawItem[];
+  totalCount: number;
+}
+
+function parsePage(text: string, label: string): KrxPage {
+  const unexpected = (what: string): KrxRequestError =>
+    new KrxRequestError(`[krx] 응답 형식이 예상과 다름 (${label}: ${what})`);
+
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    const reason = describeDataGoKrError(text);
+    throw reason ? new KrxRequestError(`[krx] (${label}) ${reason}`) : unexpected("JSON 아님");
+  }
+  if (json === null || typeof json !== "object") throw unexpected("객체 아님");
+  const outer = json as { response?: unknown };
+  const root = (outer.response ?? json) as {
+    header?: { resultCode?: string | number; resultMsg?: string };
+    body?: { items?: { item?: RawItem[] | RawItem } | RawItem[] | string; totalCount?: number | string };
+  };
+
+  const resultCode = String(root.header?.resultCode ?? "00");
+  if (resultCode === "03") return { items: [], totalCount: 0 }; // NODATA_ERROR
+  if (!/^0+$/.test(resultCode)) {
+    throw new KrxRequestError(`[krx] API ${resultCode}: ${root.header?.resultMsg ?? ""}`.trim());
+  }
+  if (!root.body) {
+    const reason = describeDataGoKrError(text);
+    throw reason ? new KrxRequestError(`[krx] (${label}) ${reason}`) : unexpected("body 없음");
+  }
+
+  const container = root.body.items;
+  const raw = Array.isArray(container)
+    ? container
+    : typeof container === "object" && container !== null
+      ? container.item
+      : undefined;
+  const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const totalCount = Number(root.body.totalCount ?? items.length);
+  if (items.length === 0 && totalCount > 0) throw unexpected(`totalCount ${totalCount}인데 항목 없음`);
+  return { items, totalCount };
+}
+
+/** 전 페이지를 모은다. 일부만 받은 채로 돌려주지 않는다. */
+async function fetchAllItems(
+  endpoint: string,
+  query: Record<string, string>,
+  label: string,
+): Promise<RawItem[]> {
+  const all: RawItem[] = [];
+  let expected = 0;
+  for (let page = 1; page <= KRX_MAX_PAGES; page++) {
+    const params = new URLSearchParams({
+      ...query,
+      resultType: "json",
+      numOfRows: String(KRX_PAGE_SIZE),
+      pageNo: String(page),
+    });
+    const { items, totalCount } = parsePage(await requestText(`${endpoint}?${params}`, label), label);
+    all.push(...items);
+    expected = Math.max(expected, totalCount);
+    if (all.length >= expected) return all;
+    if (items.length === 0) {
+      throw new KrxRequestError(`[krx] ${label} ${expected}건 중 ${all.length}건만 수신 — 다시 시도하세요.`);
+    }
+  }
+  throw new KrxRequestError(`[krx] ${label} 조회 결과가 너무 많습니다. 기간을 줄여 다시 조회하세요.`);
+}
+
+function resolveApiKey(override?: string): string {
+  // KRX 직접 발급 키 또는 공공데이터포털 키 모두 가능
+  const apiKey = override || process.env.KRX_API_KEY || process.env.DATA_GO_KR_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      "[krx] KRX_API_KEY (또는 DATA_GO_KR_API_KEY) 미설정. wiki/.../api-key-issuance-guide-stock.md Step 2 참조.",
+    );
+  }
+  return apiKey;
+}
+
+/** "71,500"·"71500"·71500 → 71500. 빈 값·"-"·숫자 아님 → null (0으로 채우지 않는다). */
+function toNumber(v: unknown): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v !== "string") return null;
+  const s = v.replace(/,/g, "").trim();
+  if (s === "" || s === "-") return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+const toText = (v: unknown): string => (v === undefined || v === null ? "" : String(v).trim());
+
+/** 기준일자·종가는 필수. 없으면 필드명이 바뀐 것이므로 조용히 넘기지 않고 오류로 알린다. */
+function requireDateAndClose(raw: RawItem, label: string): { basDt: string; clpr: number } {
+  const basDt = toText(raw.basDt);
+  const clpr = toNumber(raw.clpr);
+  if (!/^\d{8}$/.test(basDt) || clpr === null) {
+    throw new KrxRequestError(`[krx] 응답 형식이 예상과 다름 (${label}: basDt/clpr 없음)`);
+  }
+  return { basDt, clpr };
+}
+
+/** endBasDt는 "검색값보다 *작은*" 날짜만 돌려준다(공식 문서) → 종료일을 포함하려면 하루 뒤를 넘긴다. */
+function dayAfter(ymd: string): string {
+  const d = new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6, 8) + 1));
+  return d.toISOString().slice(0, 10).replace(/-/g, "");
+}
+
+/**
+ * 조회 기간 기본값 — 종료일은 어제(KRX는 다음 영업일에 갱신), 시작일은 *종료일* 30일 전.
+ * 종료일만 지정한 과거 조회도 그 종료일 기준으로 계산한다.
+ */
+export function resolveKrxRange(start?: string, end?: string): { start: string; end: string } {
+  const shift = (ymd: string, days: number): string => {
+    const d = new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6, 8) + days));
+    return d.toISOString().slice(0, 10).replace(/-/g, "");
+  };
+  const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const to = end ?? shift(today, -1);
+  return { start: start ?? shift(to, -30), end: to };
+}
+
+/** "20261223" → ISO 8601 (응답 기준일). */
+export const krxDateToIso = (ymd: string): string =>
+  `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}T00:00:00Z`;
+
+const inRange = (basDt: string, opts: { bgnDt: string; endDt: string }): boolean =>
+  basDt >= opts.bgnDt && basDt <= opts.endDt;
+
+function readCache<T>(key: string): T | undefined {
+  const cached = KRX_CACHE.get(key);
+  return cached && Date.now() - cached.ts < CACHE_TTL_MS ? (cached.data as T) : undefined;
+}
+
+// ============================================================
 // 일별 주식시세 조회
 // ============================================================
 export interface FetchKrxStockOpts {
   ticker: string;       // 6자리
-  bgnDt: string;        // YYYYMMDD
-  endDt: string;        // YYYYMMDD
-  numOfRows?: number;   // default 100
+  bgnDt: string;        // YYYYMMDD (포함)
+  endDt: string;        // YYYYMMDD (포함)
   api_key?: string;     // 우선순위: opts > process.env.KRX_API_KEY
 }
 
@@ -145,59 +354,35 @@ export async function fetchKrxStockPrice(
   validateTicker(opts.ticker);
   validateKrxYmd(opts.bgnDt, "bgnDt");
   validateKrxYmd(opts.endDt, "endDt");
+  const serviceKey = resolveApiKey(opts.api_key);
 
-  // 공공데이터포털 KRX는 KRX 직접 또는 DATA_GO_KR API Key 둘 다 가능
-  const apiKey =
-    opts.api_key ?? process.env.KRX_API_KEY ?? process.env.DATA_GO_KR_API_KEY ?? "";
-  if (!apiKey) {
-    throw new Error(
-      "[krx] KRX_API_KEY (또는 DATA_GO_KR_API_KEY) 미설정. wiki/.../api-key-issuance-guide-stock.md Step 2 참조.",
-    );
-  }
-
-  const params = new URLSearchParams({
-    serviceKey: apiKey,
-    resultType: "json",
-    likeSrtnCd: opts.ticker,
-    beginBasDt: opts.bgnDt,
-    endBasDt: opts.endDt,
-    numOfRows: String(opts.numOfRows ?? 100),
-    pageNo: "1",
-  });
-
-  const url = `${KRX_ENDPOINTS.daily_stock}?${params.toString()}`;
   const cacheKey = `stock|${opts.ticker}|${opts.bgnDt}|${opts.endDt}`;
+  const cached = readCache<KrxStockPriceItem[]>(cacheKey);
+  if (cached) return cached;
 
-  const cached = KRX_CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-    return cached.data as KrxStockPriceItem[];
-  }
-
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
-  if (!res.ok) {
-    throw new Error(`[krx] HTTP ${res.status} (stock)`);
-  }
-  const json = (await res.json()) as {
-    response?: {
-      header?: { resultCode: string; resultMsg: string };
-      body?: { items?: { item?: KrxStockPriceItem[] | KrxStockPriceItem }; totalCount?: number };
-    };
-  };
-
-  const header = json.response?.header;
-  if (header && header.resultCode !== "00") {
-    // INFO-200 패턴 — 빈 결과는 정상으로 처리
-    if (header.resultCode === "03") {
-      // NODATA_ERROR
-      const empty: KrxStockPriceItem[] = [];
-      KRX_CACHE.set(cacheKey, { ts: Date.now(), data: empty });
-      return empty;
-    }
-    throw new Error(`[krx] API ${header.resultCode}: ${header.resultMsg}`);
-  }
-
-  const raw = json.response?.body?.items?.item;
-  const list: KrxStockPriceItem[] = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const raws = await fetchAllItems(
+    KRX_ENDPOINTS.daily_stock,
+    { serviceKey, likeSrtnCd: opts.ticker, beginBasDt: opts.bgnDt, endBasDt: dayAfter(opts.endDt) },
+    "stock",
+  );
+  const list = raws
+    .map((raw): KrxStockPriceItem => ({
+      ...requireDateAndClose(raw, "stock"),
+      srtnCd: toText(raw.srtnCd),
+      isinCd: toText(raw.isinCd),
+      itmsNm: toText(raw.itmsNm),
+      mrktCtg: toText(raw.mrktCtg) as KrxStockPriceItem["mrktCtg"],
+      vs: toNumber(raw.vs),
+      fltRt: toNumber(raw.fltRt),
+      mkp: toNumber(raw.mkp),
+      hipr: toNumber(raw.hipr),
+      lopr: toNumber(raw.lopr),
+      trqu: toNumber(raw.trqu),
+      trPrc: toNumber(raw.trPrc),
+      lstgStCnt: toNumber(raw.lstgStCnt),
+      mrktTotAmt: toNumber(raw.mrktTotAmt),
+    }))
+    .filter((item) => inRange(item.basDt, opts));
   KRX_CACHE.set(cacheKey, { ts: Date.now(), data: list });
   return list;
 }
@@ -209,7 +394,6 @@ export interface FetchKrxIndexOpts {
   index_code: KrxIndexCode;
   bgnDt: string;
   endDt: string;
-  numOfRows?: number;
   api_key?: string;
 }
 
@@ -219,62 +403,44 @@ export async function fetchKrxMarketIndex(
   validateKrxYmd(opts.bgnDt, "bgnDt");
   validateKrxYmd(opts.endDt, "endDt");
 
-  const idxNm = KRX_INDEX_CODES[opts.index_code];
+  const idxNm = KRX_INDEX_QUERY_NAMES[opts.index_code];
   if (!idxNm) {
     throw new z.ZodError([
       { code: "custom", path: ["index_code"], message: `index_code는 KOSPI/KOSDAQ/KOSPI200 (받은 값: ${opts.index_code})` },
     ]);
   }
+  const serviceKey = resolveApiKey(opts.api_key);
 
-  const apiKey =
-    opts.api_key ?? process.env.KRX_API_KEY ?? process.env.DATA_GO_KR_API_KEY ?? "";
-  if (!apiKey) {
-    throw new Error("[krx] KRX_API_KEY 미설정");
-  }
-
-  const params = new URLSearchParams({
-    serviceKey: apiKey,
-    resultType: "json",
-    idxNm,
-    beginBasDt: opts.bgnDt,
-    endBasDt: opts.endDt,
-    numOfRows: String(opts.numOfRows ?? 100),
-    pageNo: "1",
-  });
-
-  const url = `${KRX_INDEX_ENDPOINTS.index_price}?${params.toString()}`;
   const cacheKey = `index|${opts.index_code}|${opts.bgnDt}|${opts.endDt}`;
+  const cached = readCache<KrxMarketIndexItem[]>(cacheKey);
+  if (cached) return cached;
 
-  const cached = KRX_CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-    return cached.data as KrxMarketIndexItem[];
-  }
-
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
-  if (!res.ok) {
-    throw new Error(`[krx] HTTP ${res.status} (index)`);
-  }
-  const json = (await res.json()) as {
-    response?: {
-      header?: { resultCode: string; resultMsg: string };
-      body?: { items?: { item?: KrxMarketIndexItem[] | KrxMarketIndexItem } };
-    };
-  };
-
-  const header = json.response?.header;
-  if (header && header.resultCode !== "00") {
-    if (header.resultCode === "03") {
-      const empty: KrxMarketIndexItem[] = [];
-      KRX_CACHE.set(cacheKey, { ts: Date.now(), data: empty });
-      return empty;
-    }
-    throw new Error(`[krx] API ${header.resultCode}: ${header.resultMsg}`);
-  }
-
-  const raw = json.response?.body?.items?.item;
-  const list: KrxMarketIndexItem[] = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const raws = await fetchAllItems(
+    KRX_INDEX_ENDPOINTS.index_price,
+    { serviceKey, idxNm, beginBasDt: opts.bgnDt, endBasDt: dayAfter(opts.endDt) },
+    "index",
+  );
+  const list = raws
+    .map((raw): KrxMarketIndexItem => ({
+      ...requireDateAndClose(raw, "index"),
+      idxNm: toText(raw.idxNm),
+      idxCsf: toText(raw.idxCsf),
+      vs: toNumber(raw.vs),
+      fltRt: toNumber(raw.fltRt),
+      mkp: toNumber(raw.mkp),
+      hipr: toNumber(raw.hipr),
+      lopr: toNumber(raw.lopr),
+      trqu: toNumber(raw.trqu),
+      trPrc: toNumber(raw.trPrc),
+    }))
+    .filter((item) => inRange(item.basDt, opts));
   KRX_CACHE.set(cacheKey, { ts: Date.now(), data: list });
   return list;
+}
+
+/** 캐시 비우기 (테스트용). */
+export function clearKrxCache(): void {
+  KRX_CACHE.clear();
 }
 
 // ============================================================

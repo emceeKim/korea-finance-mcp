@@ -113,13 +113,10 @@ export function serializeForMcp<T>(response: ToolResponse<T>): {
     `📊 출처: ${response.source}`,
     `🔗 ${response.source_url}`,
     `📅 기준일: ${response.last_updated_at}`,
-    response.warnings && response.warnings.length > 0
-      ? `\n⚠️ ${response.warnings.join("\n⚠️ ")}\n`
-      : "",
-    "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+    ...(response.warnings && response.warnings.length > 0
+      ? ["", ...response.warnings.map((w) => `⚠️ ${w}`)]
+      : []),
+  ].join("\n");
 
   const body = response.data !== null
     ? JSON.stringify(response.data, null, 2)
@@ -131,7 +128,7 @@ export function serializeForMcp<T>(response: ToolResponse<T>): {
     content: [
       {
         type: "text",
-        text: header + body + footer,
+        text: `${header}\n\n${body}${footer}`,
       },
     ],
   };
