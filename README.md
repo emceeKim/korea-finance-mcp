@@ -11,6 +11,7 @@
 
 한국은행 ECOS · 국토부 RTMS · 한국부동산원 R-ONE · DART · KRX · 관세청 통합 + ⭐⭐ **시너지 도구 2종 (외국 MCP 진입 불가)** + *자본시장법 4종 미등록 영구 잠금* + 환각 방지 6중 안전망.
 
+**🔧 v1.10 이후 수정** (2026-12-27) — 환율·주가·지수·부동산원 지수·개편된 지역 코드(광주·전남·강원·전북 등) 조회 오류 수정, 메모리 사용 절감. 상세는 [CHANGELOG](./CHANGELOG.md).
 **🎉 v1.10** (2026-07-25) — `get_etf_price`: ETF 일별 시세 + NAV·기초지수. 25/25 도구.
 **v1.9** (2026-07-25) — 여러 지역·품목 한 번에 조회 (`region_codes`·`hs_codes` 2~5개), `get_indicator`의 직전 발표치 대비 변화(`include_delta`).
 **v1.8** (2026-07-16) — `get_trade_unit_price` 수입단가(`imports`).
@@ -35,8 +36,8 @@
 
 ### 그리고 이 데이터를 토대로 이런 분석을 해볼 수 있습니다
 
-- **금리 ↔ 집값 상관관계** — 한국은행 기준금리와 아파트 실거래가를 *시차(예: 6개월)*를 두고 비교해, 금리 변동이 몇 개월 뒤 집값에 어떻게 반영되는지를 상관계수로 확인
-- **환율·물가 ↔ 증시 흐름** — 원/달러 환율이나 CPI가 KOSPI와 어떻게 함께 움직이는지 추적
+- **금리 ↔ 집값 상관관계** — 한국은행 기준금리와 지역별 아파트 매매가격지수를 *시차(예: 6개월)*를 두고 비교해, 금리 변동이 몇 개월 뒤 집값에 어떻게 반영되는지를 상관계수로 확인
+- **환율·물가 ↔ 주가 상관관계** — 원/달러 환율이나 CPI가 개별 종목 주가와 어떻게 함께 움직였는지 시차를 두고 확인
 - **기업 실적 ↔ 거시 환경** — DART 재무제표로 기업 실적을 보면서, 같은 기간의 금리·경기 지표를 나란히 놓고 해석
 - **주식 ↔ 부동산 상관관계** (한국 유일) — 예를 들어 건설사 주가와 특정 지역 집값의 상관을 시차와 함께 분석
 - **여러 지표 한 번에 비교** — 기준금리·환율·물가 등 최대 5개 지표를 같은 기간으로 정렬해 비교
@@ -59,7 +60,12 @@
 
 ### 🅱️ Claude Code / Cursor / 기타 MCP 클라이언트
 
-`claude_desktop_config.json` 또는 동등 설정:
+Claude Code:
+```bash
+claude mcp add --transport http korea-finance https://korea-finance-mcp-divine-hillside-8872.fly.dev/mcp
+```
+
+Cursor (`~/.cursor/mcp.json`) 등 원격 URL을 지원하는 클라이언트:
 ```json
 {
   "mcpServers": {
@@ -70,16 +76,20 @@
 }
 ```
 
+> 서버는 쓰지 않을 때 꺼져 있어, 첫 응답은 몇 초 더 걸릴 수 있습니다.
+
 ### 🅲 자체 호스팅 (오픈소스 fork)
 
 ```bash
 git clone https://github.com/emceeKim/korea-finance-mcp.git
 cd korea-finance-mcp
 npm install
-cp .env.example .env  # ECOS_API_KEY, DATA_GO_KR_API_KEY, RONE_API_KEY, DART_API_KEY 등록
+cp .env.example .env  # 키 4개 등록 (줄 앞의 # 제거): ECOS_API_KEY, DATA_GO_KR_API_KEY, RONE_API_KEY, DART_API_KEY
 npm run build
-npm start  # 또는 npm run start:http for remote deployment
+npm start  # 로컬(stdio). 원격 서버로 띄울 때는 npm run start:http
 ```
+
+`DATA_GO_KR_API_KEY`는 [공공데이터포털](https://www.data.go.kr)에서 쓰려는 자료마다 활용신청이 필요합니다: 국토부 실거래가(아파트·연립다세대·단독다가구), KRX 시세([주식](https://www.data.go.kr/data/15094808/openapi.do)·[지수](https://www.data.go.kr/data/15094807/openapi.do)·[ETF](https://www.data.go.kr/data/15094806/openapi.do)), 관세청 수출입실적.
 
 ---
 
@@ -120,7 +130,7 @@ npm start  # 또는 npm run start:http for remote deployment
 
 ---
 
-## ✅ 운영 중 보안 (v1.0 Public 기준)
+## ✅ 운영 중 보안 (v1.10 기준)
 
 - ✅ Rate limit: 120 req/분/IP (`-32029` JSON-RPC 표준 에러, `RATE_LIMIT_PER_MIN`으로 조정)
 - ✅ 일일 자동 점검: 모든 도구를 매일 1회 실제 호출해 오류·이상값 감지 (`.github/workflows/healthcheck.yml`)
@@ -129,14 +139,13 @@ npm start  # 또는 npm run start:http for remote deployment
 - ✅ HTTPS 강제 (Fly.io 기본)
 - ✅ Stateful 세션 UUID (cryptographically random)
 - ✅ Zod 입력 검증 (모든 도구)
-- ✅ 환각 차단 (KNOWN_INDICATORS / REGIONS / COMPANIES / TICKERS 정적 사전 + `expected_range` healthcheck)
+- ✅ 환각 차단 (KNOWN_INDICATORS / REGIONS / COMPANIES / TICKERS 정적 사전 + 매일 자동 점검의 값 범위 검사)
 
-## ⏳ 백로그 (v1.1 예정)
+## ⏳ 백로그
 
 - DNS rebinding 보호 (ALLOWED_HOSTS, Fly 헬스체크 호환 검증 후)
-- Cloudflare 프록시 (uptime 7일 후)
-- KNOWN_COMPANIES / TICKERS TOP 50 데이터 채움 (DART corpCode.xml 역검증)
-- v3.1 지분공시 (DS004) + 증권신고서 (DS006)
+- Cloudflare 프록시
+- DART 증권신고서 (DS006)
 
 ---
 
@@ -160,7 +169,7 @@ ETF Insight의 "내부 두뇌"이자 한국 AI 금융 분석의 "외부 표준" 
 - 국토교통부 실거래가 — https://www.data.go.kr
 - 한국부동산원 R-ONE — https://www.r-one.co.kr/
 - DART OpenDART — https://opendart.fss.or.kr/
-- KRX — http://data.krx.co.kr/
+- KRX 시세 — https://www.data.go.kr (공공데이터포털 경유)
 - 관세청 수출입무역통계 — https://www.data.go.kr
 
 ## 라이선스
@@ -204,20 +213,20 @@ ETF Insight의 "내부 두뇌"이자 한국 AI 금융 분석의 "외부 표준" 
 
 1. **법적 회색지대 절대 진입 금지** — 주문·추천·예측·목표주가 도구 없음
 2. **환각 방지** — 모든 응답에 출처 + 기준일 표기, "아마도/보통은" 금지, 데이터 없으면 "데이터 없음"
-3. **회귀 테스트 30개** — 매 배포 자동 실행, 환각 1건 발생 시 즉시 롤백
+3. **회귀 테스트 230개 이상** — 코드를 올릴 때마다 GitHub Actions에서 자동 실행, 환각 1건 발생 시 즉시 롤백
 4. **도구는 빼는 결정이 우선** — 진입장벽 30개+ 명시적 배제
 
 ## 개발 가이드
 
-### pre-push hook 활성화 (v0.2 권장)
+### pre-push hook 활성화 (권장)
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-이후 `git push` 시 자동으로 `npm run typecheck` + `npm run test` 실행, 실패 시 push 차단. WO-005·WO-008 학습 기반 영구 안전망. 상세는 [CONTRIBUTING.md §6](CONTRIBUTING.md) 참조.
+이후 `git push` 시 자동으로 `npm run typecheck` + `npm run test` 실행, 실패 시 push 차단. 상세는 [CONTRIBUTING.md §6](CONTRIBUTING.md) 참조.
 
-## 배포 (Fly.io · v0.4)
+## 배포 (Fly.io)
 
 ### 이중 entry 패턴
 
@@ -240,8 +249,8 @@ fly auth login
 # 3) 앱 생성 (fly.toml 유지, --no-deploy로 secrets 먼저 설정)
 fly launch --no-deploy --copy-config
 
-# 4) Secrets 등록 (ECOS API Key + 허용 호스트)
-fly secrets set ECOS_API_KEY=<주인님_키>
+# 4) Secrets 등록 (API 키 4종 + 허용 호스트)
+fly secrets set ECOS_API_KEY=<발급받은_키> DATA_GO_KR_API_KEY=<발급받은_키> RONE_API_KEY=<발급받은_키> DART_API_KEY=<발급받은_키>
 fly secrets set ALLOWED_HOSTS="<app-name>.fly.dev"
 
 # 5) 배포
@@ -255,7 +264,7 @@ curl https://<app-name>.fly.dev/healthz
 # → {"status":"ok","service":"korea-finance-mcp","version":"1.10.0","tools":25,...}
 ```
 
-→ v1.0 Public 조건 #4 `uptime 7일` 측정 기준점. `min_machines_running = 0` (콜드 스타트 허용)으로 비용 최소화.
+→ `min_machines_running = 0` (콜드 스타트 허용)으로 비용 최소화.
 
 ### 환경변수
 
@@ -264,33 +273,41 @@ curl https://<app-name>.fly.dev/healthz
 | `PORT` | `8080` | Fly.io는 내부 8080 → 외부 443 (force_https) |
 | `HOST` | `0.0.0.0` | Fly.io 필수 |
 | `ALLOWED_HOSTS` | (없음) | DNS rebinding 방어. 콤마 구분. 비우면 자동 비활성 |
-| `ECOS_API_KEY` | (필수) | ECOS Open API 인증키 |
+| `ECOS_API_KEY` | (필수) | 한국은행 ECOS 인증키 — 거시 지표·상관관계 도구 |
+| `DATA_GO_KR_API_KEY` | (해당 도구 사용 시 필수) | 공공데이터포털 인증키 — 실거래가·KRX 시세·수출입 도구 |
+| `RONE_API_KEY` | (해당 도구 사용 시 필수) | 한국부동산원 인증키 — 주택가격지수·전세가율 도구 |
+| `DART_API_KEY` | (해당 도구 사용 시 필수) | DART 인증키 — 공시·재무제표·지분공시·회사 검색 도구 |
+| `KRX_API_KEY` | (없음) | KRX 시세만 다른 공공데이터포털 키를 쓸 때. 비우면 `DATA_GO_KR_API_KEY` 사용 |
 | `RATE_LIMIT_PER_MIN` | `120` | IP당 분당 요청 한도 |
+| `CACHE_TTL_SECONDS` | `3600` | ECOS 응답 캐시 유지 시간(초) |
+| `OPERATIONAL_METRICS_ENABLED` | (꺼짐) | `true`이고 `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`가 있으면 호출 통계 저장 |
 
 ## 운영자
 
 **MC AI Labs** (1인 기업) — 유니콘 1인 기업 목표
 - 본 프로젝트는 ETF Insight(웹 서비스)와 시너지 운영
-- 핸드오프 문서: `wiki/korea-finance-mcp/handoff.md` (mywiki 저장소)
+- 핸드오프 문서: `wiki/korea-finance-mcp/handoff.md` (비공개 mywiki 저장소)
 
 ---
 
-*Status*: Private repo · **v0.1.0** (v1.0 거시 5/5 ✅ · 회귀 30/30 + e2e 5/5 · CI 14회 · 6중 안전망 · 사전 잠금 100%) · 2026-05-25
+*Status*: Public repo · **v1.10.0** (도구 25종 · 회귀 테스트 230개 이상 · 매일 자동 점검) · 2026-12-27
 
 ## 차별화 (vs 경쟁 MCP)
 
 | 항목 | korea-finance-mcp | 다른 한국 금융 MCP |
 |---|---|---|
 | ECOS 거시 (5종) | ✅ 6만+ 시계열, KNOWN_INDICATORS 정적 사전 | 없음 (단독) |
-| 시너지 도구 2종 (v3.0) | ⭐⭐ correlate_macro_stock + **correlate_stock_realestate** | 없음 (한국 유일) |
+| 시너지 도구 2종 | ⭐⭐ correlate_macro_stock + **correlate_stock_realestate** | 없음 (한국 유일) |
 | **자본시장법 4종 영구 잠금** | ✅ CI 코드 정적 차단 | 미확인 (B2B 리스크) |
 | **응답 키워드 차단** (예측/추천/목표주가) | ✅ 회귀 st-10~13 (변경 불가) | 미확인 |
 | 개인정보 dong/ho 자동 제거 | ✅ 국토부 RTMS 공식 마스킹 정책 준수 | 미확인 |
 | 추측 금지 정적 사전 (KNOWN_*) | ✅ API 역검증 통과만 등록 | 직접 추정 케이스 다수 |
 
-→ B2B 도입 시 *법무 검토 통과 가장 빠른 옵션*. 자세히: [wiki/korea-finance-mcp/competition-monitoring.md](https://github.com/emceeKim/mywiki/blob/main/wiki/korea-finance-mcp/competition-monitoring.md)
+→ B2B 도입 시 *법무 검토 통과 가장 빠른 옵션*.
 
-## 작업 흐름 안내 (후속 에이전트용)
+## 작업 흐름 안내 (운영자·후속 에이전트용)
+
+`wiki/` 문서는 비공개 mywiki 저장소에 있습니다.
 
 1. `wiki/sessions/2026-05-25-korea-finance-mcp-week1-marathon-digest.md` — **15분이면 전체 상태 파악**
 2. `CONTRIBUTING.md §8` — 새 도구 추가 13단계 체크리스트
