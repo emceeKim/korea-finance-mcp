@@ -5,6 +5,11 @@
  */
 
 const MAX_KEYWORD_LENGTH = 60;
+const MAX_KEYWORDS = 50;
+
+/** 단일 값·배열·"a, b" 문자열을 모두 목록으로 (여러 건을 한 번에 조회하는 도구용). */
+const list = (v: unknown): unknown[] =>
+  Array.isArray(v) ? v : typeof v === "string" ? v.split(/[\s,]+/) : [v];
 
 /** 도구 입력에서 메트릭용 키워드를 뽑는다. */
 export function extractKeywords(toolName: string, input: unknown): string[] {
@@ -12,7 +17,7 @@ export function extractKeywords(toolName: string, input: unknown): string[] {
   let keys: unknown[];
   switch (toolName) {
     case "get_realestate_price":
-      keys = [i.region_code, i.property_type ?? "apt"];
+      keys = [...list(i.region_code ?? i.region_codes), i.property_type ?? "apt"];
       break;
     case "track_apartment_trend":
       keys = [i.region_code, i.apt_name, i.property_type ?? "apt", i.area];
@@ -41,7 +46,15 @@ export function extractKeywords(toolName: string, input: unknown): string[] {
     case "get_trade_unit_price":
       keys = [i.hs, i.country];
       break;
+    case "get_trade_by_sigungu":
+      keys = [i.sido, ...list(i.hs ?? i.hs_codes), i.sigungu];
+      break;
+    case "dart_single_account":
+    case "dart_multi_account":
+      keys = list(i.corp_codes);
+      break;
     case "get_stock_price":
+    case "get_etf_price":
       keys = [i.ticker];
       break;
     case "get_market_index":
@@ -63,6 +76,7 @@ export function extractKeywords(toolName: string, input: unknown): string[] {
       keys = [];
   }
   return keys
+    .slice(0, MAX_KEYWORDS)
     .filter((k) => typeof k === "string" || typeof k === "number")
     .map((k) => String(k).trim().slice(0, MAX_KEYWORD_LENGTH))
     .filter((k) => k !== "");

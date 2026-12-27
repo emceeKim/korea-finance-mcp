@@ -22,6 +22,9 @@ import {
   fetchRtmsTrades,
   rateLimitDelay,
   KNOWN_REGIONS,
+  resolveRegionCode,
+  RtmsDeadlineError,
+  RTMS_TOTAL_DEADLINE_MS,
   RTMS_ENDPOINTS,
   type PropertyType,
   type RealEstateTrade,
@@ -72,7 +75,7 @@ export const AREA_TOLERANCE_M2 = 2;
  * WO-123: 전체 실행 시한. fly 프록시(60s)·MCP 클라이언트 타임아웃 전에
  * *수집분만이라도* 정직하게 반환 (502로 전체 손실되는 것보다 부분 성공 + warning).
  */
-export const TREND_DEADLINE_MS = 40_000;
+export const TREND_DEADLINE_MS = RTMS_TOTAL_DEADLINE_MS;
 
 /** RTMS 신고기한 30일 → 데이터 불완전으로 간주하는 최근 개월 수 (현재월 포함 2개월) */
 export const INCOMPLETE_RECENT_MONTHS = 2;
@@ -196,10 +199,11 @@ export async function executeTrackApartmentTrend(
     ]);
   }
 
-  const regionMeta = KNOWN_REGIONS[input.region_code];
+  const { code: regionCode, note: regionNote } = resolveRegionCode(input.region_code);
+  const regionMeta = KNOWN_REGIONS[regionCode];
   const propType: PropertyType = input.property_type ?? "apt";
   const sourceUrl = RTMS_ENDPOINTS[propType];
-  const warnings: string[] = [];
+  const warnings: string[] = regionNote ? [regionNote] : [];
 
   // 1) 월별 순회 호출 — 기존 fetchRtmsTrades 재사용 (1시간 캐시 내장)
   //    WO-123: deadline 초과 시 *수집된 prefix까지만* 집계 (직렬 순회라 미수집은 항상 뒤쪽 연속 구간).
@@ -220,11 +224,16 @@ export async function executeTrackApartmentTrend(
     try {
       const trades = await fetchRtmsTrades({
         property_type: propType,
-        region_code: input.region_code,
+        region_code: regionCode,
         year_month: ym,
+        deadline_at: startedAt + deadlineMs,
       });
       tradesByMonth.set(ym, trades);
     } catch (err) {
+      if (err instanceof RtmsDeadlineError) {
+        uncollectedMonths = months.slice(i); // 일부만 받은 달은 집계에 넣지 않는다
+        break;
+      }
       const message = err instanceof Error ? err.message : String(err);
       // INFO-200 부분 성공 (re-13 패턴) — 해당 월 거래 0건 처리
       if (/INFO-200|해당하는 데이터가 없습니다|no data/i.test(message)) {
@@ -358,8 +367,8 @@ export async function executeTrackApartmentTrend(
   }
 
   const meta = {
-    region_code: input.region_code,
-    region_name: regionMeta?.name_ko ?? `법정동 코드 ${input.region_code}`,
+    region_code: regionCode,
+    region_name: regionMeta?.name_ko ?? `법정동 코드 ${regionCode}`,
     property_type: propType,
     apt_name_query: input.apt_name,
     matched_complex_names: [...matchedNames].sort(),

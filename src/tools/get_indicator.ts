@@ -12,6 +12,7 @@ import { z } from "zod";
 import { fetchEcosStatistic, isEcosNoDataError, parseEcosValue } from "../lib/ecos.js";
 import { buildResponse, buildNoData } from "../lib/response.js";
 import {
+  itemKey,
   itemName,
   knownCycle,
   mixedItemsWarning,
@@ -45,6 +46,14 @@ export const GetIndicatorInputSchema = z.object({
     .describe(
       "(선택) 항목 코드 1 (예: 731Y001의 '0000003' 원/유로). search_indicator 결과의 item_code1을 사용. " +
         "미지정 시 대표 지표는 대표 항목(731Y001이면 원/미국달러)을 조회.",
+    ),
+  include_delta: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "true면 직전 발표치 대비 변화를 meta에 포함(previous_value·change_abs·change_pct). " +
+        "⚠️ 값 자체는 변화 크기와 무관하게 항상 반환한다 — 임계치 판정·게이팅은 호출 측 몫.",
     ),
 });
 
@@ -138,6 +147,46 @@ export async function executeGetIndicator(
     rangeWarning(code, itemCode1, value, latest.TIME),
   ].filter((w): w is string => w !== undefined);
 
+  // ============================================================
+  // include_delta — 직전 발표치 대비 변화 (조회 윈도 안에 이미 있는 행을 재사용, 추가 API 호출 0)
+  //
+  // 설계 원칙(양보 불가): 변화가 작아도 **값을 숨기지 않는다**.
+  //   "임계치 미만이면 미반환"은 데이터가 없는 게 아니라 있는 값을 서버가 감추는 것이라
+  //   buildNoData()의 의미(데이터 없음)를 오염시키고 환각방지 §6("사용자가 진실을 알아야 함")과 충돌한다.
+  //   → meta로만 싣는다.
+  // ============================================================
+  const delta: Record<string, unknown> = {};
+  if (validated.include_delta) {
+    let prevValue: number | null = null;
+    let prevPeriod: string | null = null;
+    for (let i = rows.length - 2; i >= 0; i--) {
+      const row = rows[i]!;
+      // 항목이 섞인 응답에서 다른 항목(예: 다른 통화)의 값을 "직전 값"으로 쓰지 않는다
+      if (row.TIME === latest.TIME || itemKey(row) !== itemKey(latest)) continue;
+      const candidate = parseEcosValue(row.DATA_VALUE);
+      if (candidate !== null) {
+        prevValue = candidate;
+        prevPeriod = row.TIME;
+        break;
+      }
+    }
+    if (prevValue === null) {
+      delta["delta_note"] =
+        "조회 윈도 내 직전 유효 발표치가 없어 변화율 계산 불가 (추측 금지 — 빈 값 유지).";
+    } else {
+      delta["previous_period"] = prevPeriod;
+      delta["previous_value"] = prevValue;
+      delta["change_abs"] = Math.round((value - prevValue) * 1e6) / 1e6;
+      delta["change_pct"] =
+        prevValue === 0
+          ? null
+          : Math.round(((value - prevValue) / Math.abs(prevValue)) * 100 * 1e4) / 1e4;
+      if (prevValue === 0) {
+        delta["delta_note"] = "직전 발표치가 0이라 변화율(%) 정의 불가 — change_abs만 사용.";
+      }
+    }
+  }
+
   return buildResponse<EcosIndicatorPoint>({
     source: "한국은행 ECOS API",
     source_url: "https://ecos.bok.or.kr/api/",
@@ -147,6 +196,7 @@ export async function executeGetIndicator(
       total_rows_in_window: raw.StatisticSearch?.list_total_count ?? rows.length,
       query_window: { startDate, endDate },
       item_code1: itemCode1 ?? null,
+      ...delta,
     },
     ...(warnings.length > 0 && { warnings }),
   });

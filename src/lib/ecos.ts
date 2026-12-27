@@ -14,6 +14,8 @@
  * @see CONTRIBUTING.md §ECOS 호출 표준
  */
 
+import { BoundedCache, MAX_CACHED_ROWS } from "./bounded-cache.js";
+
 const ECOS_BASE_URL = process.env.ECOS_BASE_URL ?? "https://ecos.bok.or.kr/api";
 const CACHE_TTL_MS =
   Number(process.env.CACHE_TTL_SECONDS ?? "3600") * 1000;
@@ -49,12 +51,7 @@ export interface EcosRawResponse {
   };
 }
 
-interface CacheEntry {
-  data: EcosRawResponse;
-  expiresAt: number;
-}
-
-const cache = new Map<string, CacheEntry>();
+const cache = new BoundedCache<EcosRawResponse>(MAX_CACHED_ROWS, (d) => d.StatisticSearch?.row?.length ?? 1);
 
 /**
  * ECOS 통계 조회 — `StatisticSearch` 엔드포인트의 thin wrapper.
@@ -91,7 +88,7 @@ export async function fetchEcosStatistic(params: {
 
   // 캐시 조회
   const cached = cache.get(url);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
     return cached.data;
   }
 
@@ -124,7 +121,7 @@ export async function fetchEcosStatistic(params: {
   }
 
   // 캐시 저장
-  cache.set(url, { data: json, expiresAt: Date.now() + CACHE_TTL_MS });
+  cache.set(url, { ts: Date.now(), data: json });
 
   return json;
 }

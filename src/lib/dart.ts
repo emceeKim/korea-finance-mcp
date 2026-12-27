@@ -16,6 +16,7 @@
 
 import { z } from "zod";
 import * as zlib from "node:zlib";
+import { BoundedCache } from "./bounded-cache.js";
 
 // ============================================================
 // Base URL + Endpoints
@@ -29,6 +30,10 @@ export const DART_ENDPOINTS = {
   company_info: `${DART_BASE_URL}/company.json`,
   /** 재무제표 — 단일회사 전체 (DS003) */
   financials_single: `${DART_BASE_URL}/fnlttSinglAcntAll.json`,
+  /** 재무제표 — 단일회사 주요계정 (DS003, 슬림: 매출액·영업이익 등만) */
+  single_account: `${DART_BASE_URL}/fnlttSinglAcnt.json`,
+  /** 재무제표 — 다중회사 주요계정 (DS003, 여러 회사 동시) */
+  multi_account: `${DART_BASE_URL}/fnlttMultiAcnt.json`,
   /** 대량보유 상황 보고 (DS004, 자본시장법 §147 5% 룰) */
   major_stock: `${DART_BASE_URL}/majorstock.json`,
   /** 임원·주요주주 소유 보고 (DS004, 자본시장법 §148·149) */
@@ -168,7 +173,9 @@ export type DartReportType = keyof typeof DART_REPORT_CODES;
 // ============================================================
 // 캐시 (코드 시그니처 6 패턴 #4)
 // ============================================================
-const DART_CACHE = new Map<string, { ts: number; data: unknown }>();
+const DART_TIMEOUT_MS = 15_000;
+const DART_FILE_TIMEOUT_MS = 30_000; // 전체 회사 목록 zip (수 MB)
+const DART_CACHE = new BoundedCache<unknown>();
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1시간
 
 // ============================================================
@@ -237,7 +244,7 @@ export async function fetchDartDisclosure(
     return cached.data as DartDisclosureItem[];
   }
 
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(DART_TIMEOUT_MS) });
   if (!res.ok) {
     throw new Error(`[dart] HTTP ${res.status} ${res.statusText} (disclosure)`);
   }
@@ -306,7 +313,7 @@ export async function fetchDartFinancials(
     return cached.data as DartFinancialItem[];
   }
 
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(DART_TIMEOUT_MS) });
   if (!res.ok) {
     throw new Error(`[dart] HTTP ${res.status} (financials)`);
   }
@@ -331,6 +338,164 @@ export async function fetchDartFinancials(
 }
 
 // ============================================================
+// DS003 — 주요계정 (fnlttSinglAcnt / fnlttMultiAcnt)
+//
+// fnlttSinglAcntAll(전체계정, 수백 행)과 달리 *주요계정*만 반환 (BS 9 + IS 4~5).
+// 매출액·영업이익만 뽑으면 100개사도 토큰 슬림. fs_div 파라미터 없음 —
+// 응답의 fs_div(OFS 개별 / CFS 연결)로 필터한다.
+// ============================================================
+export interface DartAccountItem {
+  rcept_no: string;
+  reprt_code: string;
+  bsns_year: string;
+  corp_code: string;
+  stock_code?: string;
+  /** OFS:개별, CFS:연결 */
+  fs_div: "OFS" | "CFS";
+  fs_nm?: string;
+  /** BS:재무상태표, IS:손익계산서 (주요계정은 CIS 없음) */
+  sj_div: string;
+  sj_nm?: string;
+  /** 계정명 (예: 매출액, 영업이익) — 지주·금융사는 '영업수익'일 수 있음 */
+  account_nm: string;
+  thstrm_nm?: string;
+  thstrm_dt?: string;
+  /** 당기 금액 (분기·반기 손익계산서는 *해당 분기 3개월*, 연간·재무상태표는 그 기간 값) */
+  thstrm_amount: string;
+  /** 당기 누계금액 (분기·반기 손익계산서의 누계. 재무상태표·연간은 빈 값) */
+  thstrm_add_amount?: string;
+  frmtrm_nm?: string;
+  frmtrm_amount?: string;
+  /** 전기 누계금액 (전년 동기 누계 — YoY 누계 비교용) */
+  frmtrm_add_amount?: string;
+  bfefrmtrm_nm?: string;
+  bfefrmtrm_amount?: string;
+  ord?: string;
+  currency?: string;
+  /** 다중회사(fnlttMultiAcnt) 응답에만 존재 */
+  corp_name?: string;
+}
+
+export interface FetchDartAccountOpts {
+  bsns_year: string; // YYYY
+  reprt_code: string;
+  api_key?: string;
+}
+
+/** 단일회사 주요계정 (fnlttSinglAcnt) — corp_code 1개. */
+export async function fetchDartSingleAccount(
+  opts: FetchDartAccountOpts & { corp_code: string },
+): Promise<DartAccountItem[]> {
+  validateCorpCode(opts.corp_code);
+  if (!/^\d{4}$/.test(opts.bsns_year)) {
+    throw new z.ZodError([
+      { code: "custom", path: ["bsns_year"], message: `bsns_year는 4자리 YYYY (받은 값: ${opts.bsns_year})` },
+    ]);
+  }
+  const apiKey = opts.api_key ?? process.env.DART_API_KEY ?? "";
+  if (!apiKey) throw new Error("[dart] DART_API_KEY 미설정");
+
+  const params = new URLSearchParams({
+    crtfc_key: apiKey,
+    corp_code: opts.corp_code,
+    bsns_year: opts.bsns_year,
+    reprt_code: opts.reprt_code,
+  });
+  const url = `${DART_ENDPOINTS.single_account}?${params.toString()}`;
+  const cacheKey = `singleacnt|${opts.corp_code}|${opts.bsns_year}|${opts.reprt_code}`;
+  const cached = DART_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    return cached.data as DartAccountItem[];
+  }
+
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(DART_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`[dart] HTTP ${res.status} (single_account)`);
+  const json = (await res.json()) as { status: string; message: string; list?: DartAccountItem[] };
+
+  if (json.status === "013") {
+    DART_CACHE.set(cacheKey, { ts: Date.now(), data: [] });
+    return [];
+  }
+  if (json.status !== "000") {
+    throw new Error(`[dart] single_account status=${json.status}: ${json.message}`);
+  }
+  const list = json.list ?? [];
+  DART_CACHE.set(cacheKey, { ts: Date.now(), data: list });
+  return list;
+}
+
+/** 다중회사 주요계정 (fnlttMultiAcnt) — corp_code 여러 개를 콤마로 1회 호출. */
+export async function fetchDartMultiAccount(
+  opts: FetchDartAccountOpts & { corp_codes: string[] },
+): Promise<DartAccountItem[]> {
+  if (!opts.corp_codes || opts.corp_codes.length === 0) {
+    throw new z.ZodError([
+      { code: "custom", path: ["corp_codes"], message: "corp_codes는 최소 1개" },
+    ]);
+  }
+  for (const c of opts.corp_codes) validateCorpCode(c);
+  if (!/^\d{4}$/.test(opts.bsns_year)) {
+    throw new z.ZodError([
+      { code: "custom", path: ["bsns_year"], message: `bsns_year는 4자리 YYYY (받은 값: ${opts.bsns_year})` },
+    ]);
+  }
+  const apiKey = opts.api_key ?? process.env.DART_API_KEY ?? "";
+  if (!apiKey) throw new Error("[dart] DART_API_KEY 미설정");
+
+  const joined = opts.corp_codes.join(",");
+  const params = new URLSearchParams({
+    crtfc_key: apiKey,
+    corp_code: joined,
+    bsns_year: opts.bsns_year,
+    reprt_code: opts.reprt_code,
+  });
+  const url = `${DART_ENDPOINTS.multi_account}?${params.toString()}`;
+  const cacheKey = `multiacnt|${joined}|${opts.bsns_year}|${opts.reprt_code}`;
+  const cached = DART_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    return cached.data as DartAccountItem[];
+  }
+
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(DART_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`[dart] HTTP ${res.status} (multi_account)`);
+  const json = (await res.json()) as { status: string; message: string; list?: DartAccountItem[] };
+
+  if (json.status === "013") {
+    DART_CACHE.set(cacheKey, { ts: Date.now(), data: [] });
+    return [];
+  }
+  if (json.status !== "000") {
+    throw new Error(`[dart] multi_account status=${json.status}: ${json.message}`);
+  }
+  const list = json.list ?? [];
+  DART_CACHE.set(cacheKey, { ts: Date.now(), data: list });
+  return list;
+}
+
+/** 테스트용 주요계정 mock. */
+export function _mockDartAccount(overrides: Partial<DartAccountItem> = {}): DartAccountItem {
+  return {
+    rcept_no: "20251114000001",
+    reprt_code: "11014",
+    bsns_year: "2025",
+    corp_code: "00126955",
+    stock_code: "003230",
+    fs_div: "CFS",
+    fs_nm: "연결재무제표",
+    sj_div: "IS",
+    sj_nm: "손익계산서",
+    account_nm: "매출액",
+    thstrm_nm: "제 3 기 3분기",
+    thstrm_amount: "632,015,696,590",
+    thstrm_add_amount: "1,714,106,512,699",
+    frmtrm_amount: "438,969,526,997",
+    frmtrm_add_amount: "1,180,000,000,000",
+    currency: "KRW",
+    ...overrides,
+  };
+}
+
+// ============================================================
 // 회사 기본 정보 조회 (DS002 보조)
 // ============================================================
 export async function fetchDartCompanyInfo(
@@ -349,7 +514,7 @@ export async function fetchDartCompanyInfo(
     return cached.data as DartCompanyInfo | null;
   }
 
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(DART_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`[dart] HTTP ${res.status} (company)`);
   const json = (await res.json()) as { status: string; message: string } & Partial<DartCompanyInfo>;
 
@@ -407,7 +572,7 @@ export async function fetchDartMajorStock(
     return cached.data as DartMajorStockItem[];
   }
 
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(DART_TIMEOUT_MS) });
   if (!res.ok) {
     throw new Error(`[dart] HTTP ${res.status} ${res.statusText} (majorstock)`);
   }
@@ -461,7 +626,7 @@ export async function fetchDartExecutiveStock(
     return cached.data as DartExecutiveStockItem[];
   }
 
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(DART_TIMEOUT_MS) });
   if (!res.ok) {
     throw new Error(`[dart] HTTP ${res.status} ${res.statusText} (elestock)`);
   }
@@ -580,7 +745,9 @@ export async function loadCorpDirectory(apiKey?: string): Promise<CorpEntry[]> {
   if (!key) {
     throw new Error("[dart] DART_API_KEY 미설정");
   }
-  const res = await fetch(`${DART_ENDPOINTS.corp_code_xml}?crtfc_key=${key}`);
+  const res = await fetch(`${DART_ENDPOINTS.corp_code_xml}?crtfc_key=${key}`, {
+    signal: AbortSignal.timeout(DART_FILE_TIMEOUT_MS),
+  });
   if (!res.ok) {
     throw new Error(`[dart] corpCode 다운로드 HTTP ${res.status}`);
   }

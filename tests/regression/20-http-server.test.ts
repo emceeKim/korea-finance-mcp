@@ -4,6 +4,7 @@
  * 실제 서버(src/http.ts)를 띄우고 가짜 저장소(Supabase REST)로 기록까지 확인한다. 외부 API 호출 없음.
  */
 
+import { readFileSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -119,6 +120,14 @@ describe("HTTP 서버 hs-01~04", () => {
 
   it("hs-02: 모든 도구의 모든 입력에 설명이 있고, 형식·허용값·기본값이 전달된다", async () => {
     const { tools } = await rpc<{ tools: Tool[] }>("tools/list", {});
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "compare_indicators", "correlate_macro_realestate", "correlate_macro_stock", "correlate_stock_realestate",
+      "dart_multi_account", "dart_single_account", "get_dashboard", "get_disclosure", "get_etf_price",
+      "get_executive_holdings", "get_financials", "get_housing_index", "get_indicator", "get_jeonse_ratio",
+      "get_major_holdings", "get_market_index", "get_realestate_price", "get_stock_price", "get_timeseries",
+      "get_trade_by_hs", "get_trade_by_sigungu", "get_trade_unit_price", "search_company", "search_indicator",
+      "track_apartment_trend",
+    ]);
     for (const t of tools) {
       for (const [name, prop] of Object.entries(t.inputSchema.properties ?? {})) {
         expect(prop.description, `${t.name}.${name} 설명`).toBeTruthy();
@@ -135,7 +144,20 @@ describe("HTTP 서버 hs-01~04", () => {
     expect(Object.keys(schemaOf("get_major_holdings").properties!)).toContain("corp_code");
     expect(Object.keys(schemaOf("get_executive_holdings").properties!)).toContain("corp_code");
 
+    // 로컬 실행(index.ts)과 원격 서버(http.ts)가 같은 도구를 등록한다
+    const registered = (file: string) =>
+      [...readFileSync(new URL(`../../src/${file}`, import.meta.url), "utf8").matchAll(/name: (\w+Tool)\.name/g)].map((m) => m[1]).sort();
+    expect(registered("index.ts")).toHaveLength(25);
+    expect(registered("index.ts")).toEqual(registered("http.ts"));
+
     // 배열 인자가 문자열로 보이던 문제
+    for (const [name, arg] of [
+      ["dart_single_account", "corp_codes"], ["dart_multi_account", "corp_codes"], ["dart_single_account", "accounts"],
+      ["get_realestate_price", "region_codes"], ["get_trade_by_sigungu", "hs_codes"],
+    ] as const) {
+      expect(schemaOf(name).properties![arg], `${name}.${arg}`).toMatchObject({ type: "array", items: { type: "string" } });
+    }
+    expect(schemaOf("get_indicator").properties!.include_delta).toMatchObject({ type: "boolean", default: false });
     expect(schemaOf("compare_indicators").properties!.indicators).toMatchObject({
       type: "array",
       items: { type: "object", required: ["code"] },
@@ -214,6 +236,8 @@ describe("운영 기록 함수·점검 hs-05~10", () => {
     expect(countResults({ data: { meta: {}, trades: [1, 2, 3] } })).toBe(3);
     expect(countResults({ data: { value: 1 } })).toBe(1);
     expect(countResults("x")).toBeUndefined();
+    // 여러 지역 일괄 조회는 지역 수가 아니라 거래 건수
+    expect(countResults({ data: { regions: [{ data_count: 3 }, { data_count: 0 }, { data_count: 4 }] } })).toBe(7);
   });
 
   it("hs-06: 오류 코드에 원인이 남는다", () => {
@@ -228,6 +252,12 @@ describe("운영 기록 함수·점검 hs-05~10", () => {
     expect(extractKeywords("get_disclosure", { company_name: "삼성전자" })).toEqual(["삼성전자"]);
     expect(extractKeywords("search_company", { query: "가".repeat(500) })[0]).toHaveLength(60);
     expect(extractKeywords("get_dashboard", undefined)).toEqual([]);
+    expect(extractKeywords("get_realestate_price", { region_codes: ["11680", "11650"] })).toEqual(["11680", "11650", "apt"]);
+    expect(extractKeywords("get_trade_by_sigungu", { sido: "경남", hs_codes: ["190230", "854232"], sigungu: "밀양" }))
+      .toEqual(["경남", "190230", "854232", "밀양"]);
+    expect(extractKeywords("dart_single_account", { corp_codes: "00126380, 00164779" })).toEqual(["00126380", "00164779"]);
+    expect(extractKeywords("dart_multi_account", { corp_codes: Array(80).fill("00126380") })).toHaveLength(50);
+    expect(extractKeywords("get_etf_price", { ticker: "069500" })).toEqual(["069500"]);
   });
 
   it("hs-08: 자동 수집기·자체 점검을 실사용과 구분하고, 임의 도구명은 저장하지 않는다", () => {

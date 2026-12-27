@@ -135,6 +135,29 @@ import {
   executeGetTradeUnitPrice,
   GetTradeUnitPriceInputSchema,
 } from "./tools/get_trade_unit_price.js";
+// 요청 #2·#5 (v1.6): DART 주요계정 배치/다중 — 매출 나우캐스트
+import {
+  dartSingleAccountTool,
+  executeDartSingleAccount,
+  DartSingleAccountInputSchema,
+} from "./tools/dart_single_account.js";
+import {
+  dartMultiAccountTool,
+  executeDartMultiAccount,
+  DartMultiAccountInputSchema,
+} from "./tools/dart_multi_account.js";
+// 요청 #1 (v1.7): 관세청 시군구별 품목별 수출입 — 밀양 kill-switch 통과
+import {
+  getTradeBySigunguTool,
+  executeGetTradeBySigungu,
+  GetTradeBySigunguInputSchema,
+} from "./tools/get_trade_by_sigungu.js";
+// v1.10: KRX ETF 시세 (25번째) — get_stock_price는 ETF 미포함(별도 데이터셋) 갭 해소
+import {
+  getEtfPriceTool,
+  executeGetEtfPrice,
+  GetEtfPriceInputSchema,
+} from "./tools/get_etf_price.js";
 
 // ============================================================
 // 환경변수 로드 (.env)
@@ -358,6 +381,45 @@ const TOOLS: ToolDefinition[] = [
     annotations: getTradeUnitPriceTool.annotations,
     execute: async (input) =>
       executeGetTradeUnitPrice(GetTradeUnitPriceInputSchema.parse(input)),
+  },
+  // 요청 #2·#5 — DART 주요계정 배치/다중 (매출 나우캐스트). 21 → 23 도구.
+  {
+    name: dartSingleAccountTool.name,
+    title: dartSingleAccountTool.title,
+    description: dartSingleAccountTool.description,
+    inputSchema: dartSingleAccountTool.inputSchema,
+    annotations: dartSingleAccountTool.annotations,
+    execute: async (input) =>
+      executeDartSingleAccount(DartSingleAccountInputSchema.parse(input)),
+  },
+  {
+    name: dartMultiAccountTool.name,
+    title: dartMultiAccountTool.title,
+    description: dartMultiAccountTool.description,
+    inputSchema: dartMultiAccountTool.inputSchema,
+    annotations: dartMultiAccountTool.annotations,
+    execute: async (input) =>
+      executeDartMultiAccount(DartMultiAccountInputSchema.parse(input)),
+  },
+  // 요청 #1 — 시군구별 품목별 수출 (밀양 kill-switch). 23 → 24 도구.
+  {
+    name: getTradeBySigunguTool.name,
+    title: getTradeBySigunguTool.title,
+    description: getTradeBySigunguTool.description,
+    inputSchema: getTradeBySigunguTool.inputSchema,
+    annotations: getTradeBySigunguTool.annotations,
+    execute: async (input) =>
+      executeGetTradeBySigungu(GetTradeBySigunguInputSchema.parse(input)),
+  },
+  // v1.10 — ETF 시세 (GetSecuritiesProductInfoService, get_stock_price와 별개 데이터셋). 24 → 25 도구.
+  {
+    name: getEtfPriceTool.name,
+    title: getEtfPriceTool.title,
+    description: getEtfPriceTool.description,
+    inputSchema: getEtfPriceTool.inputSchema,
+    annotations: getEtfPriceTool.annotations,
+    execute: async (input) =>
+      executeGetEtfPrice(GetEtfPriceInputSchema.parse(input)),
   },
 ];
 

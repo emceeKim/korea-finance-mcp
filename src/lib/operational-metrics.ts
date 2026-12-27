@@ -102,6 +102,11 @@ export function countResults(r: unknown): number | undefined {
   if (data === null) return 0;
   if (Array.isArray(data)) return data.length;
   if (typeof data !== "object") return undefined;
+  const { regions } = data as { regions?: unknown };
+  if (Array.isArray(regions)) {
+    // 여러 지역 일괄 조회 — 지역 수가 아니라 거래 건수의 합
+    return regions.reduce((sum: number, r: { data_count?: number }) => sum + (r.data_count ?? 0), 0);
+  }
   for (const field of LIST_FIELDS) {
     const list = (data as Record<string, unknown>)[field];
     if (Array.isArray(list)) return list.length;

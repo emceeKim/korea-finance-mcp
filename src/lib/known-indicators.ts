@@ -156,6 +156,9 @@ export function rangeWarning(
   );
 }
 
+/** 항목 식별자. 2단 항목은 "코드1/코드2"를 item_code1에 그대로 넣어 조회할 수 있다 (ECOS 경로 형식). */
+export const itemKey = (r: EcosRow): string => [r.ITEM_CODE1, r.ITEM_CODE2].filter(Boolean).join("/");
+
 /** 한 응답에 서로 다른 항목이 섞여 있으면 경고 문구 (항목코드 미지정 다항목 통계). */
 export function mixedItemsWarning(
   code: string,
@@ -163,8 +166,7 @@ export function mixedItemsWarning(
 ): string | undefined {
   const names = new Map<string, string>();
   for (const r of rows) {
-    // 2단 항목은 "코드1/코드2"를 item_code1에 그대로 넣어 조회할 수 있다 (ECOS 경로 형식)
-    const key = [r.ITEM_CODE1, r.ITEM_CODE2].filter(Boolean).join("/");
+    const key = itemKey(r);
     if (!names.has(key)) names.set(key, `${key || "?"}=${itemName(r) ?? ""}`);
   }
   if (names.size <= 1) return undefined;

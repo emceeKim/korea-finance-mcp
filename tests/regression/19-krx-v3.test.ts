@@ -1,5 +1,5 @@
 /**
- * 회귀 kr-01 ~ kr-12 — KRX(공공데이터포털) V3 요청 계층
+ * 회귀 kr-01 ~ kr-14 — KRX(공공데이터포털) V3 요청 계층
  *
  * 2026-12-08부터 이전 주소가 폐기되어 KRX 도구가 전부 "HTTP 400"만 반환했다.
  * 주소, 오류 사유 노출, 응답 형식 검사, 페이지 누락 방지를 고정한다.
@@ -9,9 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearKrxCache,
   describeDataGoKrError,
+  fetchKrxEtfPrice,
   fetchKrxMarketIndex,
   fetchKrxStockPrice,
 } from "../../src/lib/krx.js";
+import { executeGetEtfPrice } from "../../src/tools/get_etf_price.js";
 import { executeGetMarketIndex } from "../../src/tools/get_market_index.js";
 import { executeGetStockPrice } from "../../src/tools/get_stock_price.js";
 
@@ -38,7 +40,7 @@ function stub(...replies: Array<{ status?: number; body: unknown } | Error>): vo
   });
 }
 
-describe("KRX V3 요청 계층 kr-01~12", () => {
+describe("KRX V3 요청 계층 kr-01~14", () => {
   beforeEach(() => {
     urls = [];
     clearKrxCache();
@@ -54,6 +56,33 @@ describe("KRX V3 요청 계층 kr-01~12", () => {
       "/1160100/GetMarketIndexInfoService_V3/getStockMarketIndex_V3",
     ]);
     expect(urls[0]!.searchParams.get("serviceKey")).toBe(KEY); // 단일 인코딩
+  });
+
+  it("kr-13: ETF도 V3 주소와 같은 요청 계층을 쓴다 — 종료일 포함, 빈 값 null, 전 페이지, 사유코드", async () => {
+    const etf = (o: Record<string, unknown> = {}) =>
+      item({ srtnCd: "069500", itmsNm: "KODEX 200", nav: "36480.55", nPptTotAmt: "", stLstgCnt: "186000000", bssIdxIdxNm: "코스피 200", bssIdxClpr: "365.12", ...o });
+    const opts = { ...stockOpts, ticker: "069500" };
+    stub({ body: ok({ item: [etf()] }, 2) }, { body: ok({ item: [etf({ basDt: "20261223" })] }, 2) });
+    const list = await fetchKrxEtfPrice(opts);
+    expect(urls[0]!.pathname).toBe("/1160100/GetSecuritiesProductInfoService_V3/getETFPriceInfo_V3");
+    expect(urls[0]!.searchParams.get("endBasDt")).toBe("20261225");
+    expect(urls.map((u) => u.searchParams.get("pageNo"))).toEqual(["1", "2"]);
+    expect(list).toHaveLength(2);
+    expect(list[0]).toMatchObject({ clpr: 71500, nav: 36480.55, nPptTotAmt: null, stLstgCnt: 186000000, bssIdxIdxNm: "코스피 200", bssIdxClpr: 365.12 });
+
+    clearKrxCache();
+    stub({ status: 400, body: "<r><returnAuthMsg>폐기됨</returnAuthMsg><returnReasonCode>12</returnReasonCode></r>" });
+    await expect(fetchKrxEtfPrice(opts)).rejects.toThrow(/HTTP 400 \(etf\) — 사유코드 12/);
+  });
+
+  it("kr-14: get_etf_price — 기준일은 조회 시각이 아니라 자료 날짜, 과거 종료일만 줘도 그 앞 30일", async () => {
+    vi.stubEnv("KRX_API_KEY", KEY);
+    stub({ body: ok({ item: [item({ basDt: "20240529", srtnCd: "069500", nav: "1" })] }, 1) });
+    const r = await executeGetEtfPrice({ ticker: "069500", end: "20240531" });
+    vi.unstubAllEnvs();
+    expect(r.last_updated_at).toBe("2024-05-29T00:00:00Z");
+    expect(r.source_url).toBe("https://www.data.go.kr/data/15094806/openapi.do");
+    expect(urls[0]!.searchParams.get("beginBasDt")).toBe("20240501");
   });
 
   it("kr-02: 종료일을 포함한다 — endBasDt는 '미만' 조건이라 하루 뒤를 넘긴다", async () => {

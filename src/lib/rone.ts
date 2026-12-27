@@ -11,6 +11,7 @@
  */
 
 import { z } from "zod";
+import { BoundedCache } from "./bounded-cache.js";
 
 /**
  * 지역 alias → R-ONE 분류명. rone_name은 CLS_FULLNM의 마지막 조각, parent는 상위 경로에 있어야 하는 조각.
@@ -73,7 +74,7 @@ export interface RonePoint {
   unit: string;      // "지수" / "%" / ...
 }
 
-const RONE_CACHE = new Map<string, { ts: number; data: RonePoint[] }>();
+const RONE_CACHE = new BoundedCache<RonePoint[]>();
 const CACHE_TTL_MS = 60 * 60 * 1000;
 /** `통계표|지역` → CLS_ID. 분류 번호는 바뀌지 않으므로 서버가 떠 있는 동안 유지. */
 const CLS_ID_CACHE = new Map<string, string>();

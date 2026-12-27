@@ -3,6 +3,7 @@
  *
  * @see https://www.data.go.kr/data/15094808/openapi.do (금융위원회_주식시세정보)
  * @see https://www.data.go.kr/data/15094807/openapi.do (금융위원회_지수시세정보)
+ * @see https://www.data.go.kr/data/15094806/openapi.do (금융위원회_증권상품시세정보 — ETF/ETN/ELW, 이 중 ETF만 구현)
  * @see wiki/korea-finance-mcp/stock-api-research.md §2
  * @see wiki/korea-finance-mcp/api-key-issuance-guide-stock.md Step 2
  *
@@ -14,13 +15,13 @@
  */
 
 import { z } from "zod";
+import { BoundedCache } from "./bounded-cache.js";
 
 // ============================================================
 // Base URL + Endpoints (공공데이터포털 경유)
 // ============================================================
 // 2026-12: 버전 없는 이전 주소(…/1160100/service/…)는 폐기됨 (사유코드 12). 공식 문서의 현재 버전은 V3.
-//   서비스명과 기능명 *모두* `_V3`가 붙는다. 증권상품(ETF)도 같은 규칙:
-//   GetSecuritiesProductInfoService_V3/getETFPriceInfo_V3
+//   서비스명과 기능명 *모두* `_V3`가 붙는다 (주식·지수·ETF 동일).
 export const KRX_BASE_URL = "https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V3";
 
 export const KRX_ENDPOINTS = {
@@ -127,7 +128,7 @@ export type KrxIndexCode = keyof typeof KRX_INDEX_CODES;
 // ============================================================
 // 캐시 (코드 시그니처 #4)
 // ============================================================
-const KRX_CACHE = new Map<string, { ts: number; data: unknown }>();
+const KRX_CACHE = new BoundedCache<unknown>();
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1시간 — 일별 데이터라 더 짧을 필요 없음
 
 // ============================================================
@@ -444,6 +445,99 @@ export function clearKrxCache(): void {
 }
 
 // ============================================================
+// ETF 시세 조회 (금융위원회_증권상품시세정보 15094806)
+//   개별주식(15094808)과 **별개 서비스** — get_stock_price에 ETF 티커를 넣으면 0건만 나온다
+//   (2026-07-25 실측, KODEX 200 069500). ETF/ETN/ELW 3개 기능 중 ETF만 구현.
+// ============================================================
+export const KRX_ETF_BASE_URL = "https://apis.data.go.kr/1160100/GetSecuritiesProductInfoService_V3";
+export const KRX_ETF_ENDPOINTS = {
+  /** ETF 일별 시세 */
+  etf_price: `${KRX_ETF_BASE_URL}/getETFPriceInfo_V3`,
+} as const;
+export const KRX_ETF_SOURCE_URL = "https://www.data.go.kr/data/15094806/openapi.do";
+
+export interface KrxEtfPriceItem {
+  /** 기준일자 YYYYMMDD */
+  basDt: string;
+  /** 단축코드 (6자리) */
+  srtnCd: string;
+  /** 표준코드 (ISIN 12자리) */
+  isinCd: string;
+  /** 종목명 */
+  itmsNm: string;
+  /** 종가 (항상 존재 — 없으면 응답 오류로 처리) */
+  clpr: number;
+  /** 전일 대비 */
+  vs: number | null;
+  /** 등락률 (%) */
+  fltRt: number | null;
+  /** 순자산가치(NAV) — ETF 고유 지표. 괴리율(clpr vs nav) 판단에 사용 가능 */
+  nav: number | null;
+  /** 시가 */
+  mkp: number | null;
+  /** 고가 */
+  hipr: number | null;
+  /** 저가 */
+  lopr: number | null;
+  /** 거래량 */
+  trqu: number | null;
+  /** 거래대금 */
+  trPrc: number | null;
+  /** 시가총액 */
+  mrktTotAmt: number | null;
+  /** 순자산총액 */
+  nPptTotAmt: number | null;
+  /** 상장좌수 */
+  stLstgCnt: number | null;
+  /** 기초지수 지수명 (예: "코스피 200") — 이 ETF가 추종하는 지수 */
+  bssIdxIdxNm: string;
+  /** 기초지수 종가 */
+  bssIdxClpr: number | null;
+}
+
+export async function fetchKrxEtfPrice(
+  opts: FetchKrxStockOpts,
+): Promise<KrxEtfPriceItem[]> {
+  validateTicker(opts.ticker);
+  validateKrxYmd(opts.bgnDt, "bgnDt");
+  validateKrxYmd(opts.endDt, "endDt");
+  const serviceKey = resolveApiKey(opts.api_key);
+
+  const cacheKey = `etf|${opts.ticker}|${opts.bgnDt}|${opts.endDt}`;
+  const cached = readCache<KrxEtfPriceItem[]>(cacheKey);
+  if (cached) return cached;
+
+  const raws = await fetchAllItems(
+    KRX_ETF_ENDPOINTS.etf_price,
+    { serviceKey, likeSrtnCd: opts.ticker, beginBasDt: opts.bgnDt, endBasDt: dayAfter(opts.endDt) },
+    "etf",
+  );
+  const list = raws
+    .map((raw): KrxEtfPriceItem => ({
+      ...requireDateAndClose(raw, "etf"),
+      srtnCd: toText(raw.srtnCd),
+      isinCd: toText(raw.isinCd),
+      itmsNm: toText(raw.itmsNm),
+      vs: toNumber(raw.vs),
+      fltRt: toNumber(raw.fltRt),
+      nav: toNumber(raw.nav),
+      mkp: toNumber(raw.mkp),
+      hipr: toNumber(raw.hipr),
+      lopr: toNumber(raw.lopr),
+      trqu: toNumber(raw.trqu),
+      trPrc: toNumber(raw.trPrc),
+      mrktTotAmt: toNumber(raw.mrktTotAmt),
+      nPptTotAmt: toNumber(raw.nPptTotAmt),
+      stLstgCnt: toNumber(raw.stLstgCnt),
+      bssIdxIdxNm: toText(raw.bssIdxIdxNm),
+      bssIdxClpr: toNumber(raw.bssIdxClpr),
+    }))
+    .filter((item) => inRange(item.basDt, opts));
+  KRX_CACHE.set(cacheKey, { ts: Date.now(), data: list });
+  return list;
+}
+
+// ============================================================
 // Sanitize — 실시간/현재가 키워드 차단 (회귀 st-06 대응)
 // ============================================================
 const FORBIDDEN_REALTIME_KEYWORDS = [
@@ -481,6 +575,32 @@ export function _mockKrxStock(
     trPrc: 1200000000000,
     lstgStCnt: 5969782550,
     mrktTotAmt: 477582604000000,
+    ...overrides,
+  };
+}
+
+export function _mockKrxEtf(
+  overrides: Partial<KrxEtfPriceItem> = {},
+): KrxEtfPriceItem {
+  return {
+    basDt: "20260523",
+    srtnCd: "069500",
+    isinCd: "KR7069500007",
+    itmsNm: "KODEX 200",
+    clpr: 36500,
+    vs: 120,
+    fltRt: 0.33,
+    nav: 36480.55,
+    mkp: 36400,
+    hipr: 36600,
+    lopr: 36350,
+    trqu: 3200000,
+    trPrc: 116800000000,
+    mrktTotAmt: 6800000000000,
+    nPptTotAmt: 6795000000000,
+    stLstgCnt: 186000000,
+    bssIdxIdxNm: "코스피 200",
+    bssIdxClpr: 365.12,
     ...overrides,
   };
 }

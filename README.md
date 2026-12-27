@@ -1,17 +1,22 @@
 # korea-finance-mcp
 
-> **한국 첫 자본시장법-안전 금융 MCP. 1인 운영. 21 도구. 시너지 2종 (한국 유일).**
-> *The first Korea-finance MCP that's legally safe to deploy. 1-person operated. 21 tools. 2 Korea-unique synergy tools.*
+> **한국 첫 자본시장법-안전 금융 MCP. 1인 운영. 25 도구. 시너지 2종 (한국 유일).**
+> *The first Korea-finance MCP that's legally safe to deploy. 1-person operated. 25 tools. 2 Korea-unique synergy tools.*
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![MCP](https://img.shields.io/badge/MCP-compatible-blue)
-![Tools](https://img.shields.io/badge/tools-21-brightgreen)
+![Tools](https://img.shields.io/badge/tools-25-brightgreen)
 ![Korea Finance](https://img.shields.io/badge/data-Korea_Finance-red)
-![Status](https://img.shields.io/badge/status-Public_v1.5-blue)
+![Status](https://img.shields.io/badge/status-Public_v1.10-blue)
 
 한국은행 ECOS · 국토부 RTMS · 한국부동산원 R-ONE · DART · KRX · 관세청 통합 + ⭐⭐ **시너지 도구 2종 (외국 MCP 진입 불가)** + *자본시장법 4종 미등록 영구 잠금* + 환각 방지 6중 안전망.
 
-**🎉 v1.5 Release** (2026-07-04) — 관세청 수출입 2도구: `get_trade_by_hs`(품목·국가별 수출입실적) + `get_trade_unit_price`(수출단가). 21/21 도구.
+**🎉 v1.10** (2026-07-25) — `get_etf_price`: ETF 일별 시세 + NAV·기초지수. 25/25 도구.
+**v1.9** (2026-07-25) — 여러 지역·품목 한 번에 조회 (`region_codes`·`hs_codes` 2~5개), `get_indicator`의 직전 발표치 대비 변화(`include_delta`).
+**v1.8** (2026-07-16) — `get_trade_unit_price` 수입단가(`imports`).
+**v1.7** (2026-07-05) — `get_trade_by_sigungu`: 시군구별 품목별 수출입실적.
+**v1.6** (2026-07-05) — `dart_single_account`·`dart_multi_account`: 여러 회사의 매출액·영업이익을 한 번에 조회.
+**v1.5** (2026-07-04) — 관세청 수출입 2도구: `get_trade_by_hs`(품목·국가별 수출입실적) + `get_trade_unit_price`(수출단가).
 **v1.4** (2026-06-11) — `search_company`: 회사명 → DART corp_code 검색 (전체 ~10만 기업, 24h 캐시). 19/19 도구.
 **v1.3** (2026-06-11) — `track_apartment_trend`: 단지 실거래 추세 시계열 (면적대별 월별 집계 + 전월 대비 변동률) + RTMS 파서 근본 수정 + 세션 자동복구(404)·타임아웃 견고화.
 **v1.2** (2026-05-31) — 전국 250개 시군구 지원 + 지번·층 공개 (정부 RTMS 수준 정렬).
@@ -78,15 +83,15 @@ npm start  # 또는 npm run start:http for remote deployment
 
 ---
 
-## 🎯 21 도구 (한 화면 요약)
+## 🎯 25 도구 (한 화면 요약)
 
 | 카테고리 | 도구 | 데이터원 | 차별화 |
 |---|---|---|---|
 | **거시 (5)** | `get_indicator` / `search_indicator` / `get_timeseries` / `compare_indicators` / `get_dashboard` | 한국은행 ECOS | KNOWN_INDICATORS 정적 사전 (추측 금지) |
 | **부동산 (5)** | `get_realestate_price` / `get_housing_index` / `get_jeonse_ratio` / **`track_apartment_trend`** 🆕 v1.3 / **`correlate_macro_realestate`** ⭐ | 국토부 RTMS + R-ONE | 정부 RTMS 공개 정책 준수 — 지번·층 공개, 동·호 마스킹 (정부 기준 동일) |
-| **주식 (6)** | `get_disclosure` / `get_financials` / `get_stock_price` / `get_market_index` / **`correlate_macro_stock`** ⭐ / **`correlate_stock_realestate`** ⭐⭐ | DART + KRX | **한국 유일** 시너지 (외국 MCP 진입 불가) |
+| **주식 (9)** | `get_disclosure` / `get_financials` / `dart_single_account` / `dart_multi_account` / `get_stock_price` / `get_etf_price` / `get_market_index` / **`correlate_macro_stock`** ⭐ / **`correlate_stock_realestate`** ⭐⭐ | DART + KRX | **한국 유일** 시너지 (외국 MCP 진입 불가) |
 | **지분공시 (2)** v1.1 | `get_major_holdings` (5% 룰) / `get_executive_holdings` (임원·주요주주) | DART DS004 | 자본시장법 §147~149 *조회만*, 해석·예측 X |
-| **수출입 (2)** 🆕 v1.5 | `get_trade_by_hs` / `get_trade_unit_price` | 관세청 수출입무역통계 | HS 부호 × 월 × 국가, USD·kg 단위 명시 |
+| **수출입 (3)** | `get_trade_by_hs` / `get_trade_unit_price` / `get_trade_by_sigungu` | 관세청 수출입무역통계 | HS 부호 × 월 × 국가·시군구, 단위 명시 |
 | **기업 검색 (1)** v1.4 | `search_company` — 회사명 → corp_code | DART corpCode (~10만 기업) | KNOWN_COMPANIES 한계 해소 — 에이전트 도구 체인 무단절 |
 
 #### 🆕 v1.3 `track_apartment_trend` 사용 예
@@ -221,7 +226,7 @@ git config core.hooksPath .githooks
 | `src/index.ts` | stdio | 로컬 Claude Desktop / IDE (`npm start`) |
 | `src/http.ts` | StreamableHTTP | 원격 (Fly.io 등, `npm run start:http`) |
 
-→ stdio→HTTP *전환*이 아니라 **이중 entry**. 회귀 위험 0, 도구 5종 동일하게 노출.
+→ stdio→HTTP *전환*이 아니라 **이중 entry**. 회귀 위험 0, 도구 25종 동일하게 노출.
 
 ### Fly.io 첫 배포 (5단계)
 
@@ -247,7 +252,7 @@ fly deploy
 
 ```bash
 curl https://<app-name>.fly.dev/healthz
-# → {"status":"ok","service":"korea-finance-mcp","version":"0.1.0","tools":5,...}
+# → {"status":"ok","service":"korea-finance-mcp","version":"1.10.0","tools":25,...}
 ```
 
 → v1.0 Public 조건 #4 `uptime 7일` 측정 기준점. `min_machines_running = 0` (콜드 스타트 허용)으로 비용 최소화.

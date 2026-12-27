@@ -32,3 +32,10 @@ coverage/
 
 # Fly.io
 .fly/
+
+# Vitest temp config snapshots (generated on every test run)
+vitest.config.ts.timestamp-*.mjs
+
+# Python probe scripts (scripts/probe-datago.py) cache
+__pycache__/
+*.pyc
