@@ -15,6 +15,7 @@
  */
 
 import { z } from "zod";
+import { StringDecoder } from "node:string_decoder";
 import * as zlib from "node:zlib";
 import { BoundedCache } from "./bounded-cache.js";
 
@@ -706,8 +707,11 @@ export interface CorpEntry {
   stock_code: string;
 }
 
-/** 단일 엔트리 zip 해제 (corpCode.zip 전용, 의존성 0) */
-export function unzipSingleEntry(buf: Buffer): Buffer {
+/**
+ * 단일 엔트리 zip 해제 (corpCode.zip 전용, 의존성 0). 내용을 조각으로 나누어 돌려준다 —
+ * 풀면 수십 MB라 한 번에 메모리에 올리면 256MB 운영 기기가 메모리 부족으로 강제 종료된다 (2026-12-27 실측).
+ */
+export async function* unzipSingleEntry(buf: Buffer): AsyncGenerator<Buffer> {
   if (buf.length < 30 || buf.readUInt32LE(0) !== 0x04034b50) {
     throw new Error("[dart] zip 형식 아님 (PK 로컬 헤더 없음)");
   }
@@ -720,21 +724,28 @@ export function unzipSingleEntry(buf: Buffer): Buffer {
 
   if (method === 0) {
     if (compSize === 0) throw new Error("[dart] stored + data descriptor 조합 미지원");
-    return Buffer.from(data);
+    yield data;
+    return;
   }
   if (method === 8) {
     // compSize=0(descriptor)이어도 Z_SYNC_FLUSH로 유효 스트림 끝에서 정상 종료
-    return zlib.inflateRawSync(data, { finishFlush: zlib.constants.Z_SYNC_FLUSH });
+    const inflate = zlib.createInflateRaw({ finishFlush: zlib.constants.Z_SYNC_FLUSH });
+    inflate.end(data);
+    yield* inflate as AsyncIterable<Buffer>;
+    return;
   }
   throw new Error(`[dart] 지원하지 않는 zip 압축 방식: ${method}`);
 }
 
 let CORP_DIR_CACHE: { ts: number; entries: CorpEntry[] } | null = null;
+/** 받는 중인 요청. 동시에 여러 번 불려도 목록을 한 번만 받는다. */
+let CORP_DIR_LOADING: Promise<CorpEntry[]> | null = null;
 const CORP_DIR_TTL_MS = 24 * 60 * 60 * 1000; // 24h — corpCode는 일 단위 갱신 자료
 
 /** 테스트 전용 — 캐시 리셋 */
 export function _resetCorpDirCache(): void {
   CORP_DIR_CACHE = null;
+  CORP_DIR_LOADING = null;
 }
 
 export async function loadCorpDirectory(apiKey?: string): Promise<CorpEntry[]> {
@@ -745,6 +756,13 @@ export async function loadCorpDirectory(apiKey?: string): Promise<CorpEntry[]> {
   if (!key) {
     throw new Error("[dart] DART_API_KEY 미설정");
   }
+  CORP_DIR_LOADING ??= downloadCorpDirectory(key).finally(() => {
+    CORP_DIR_LOADING = null;
+  });
+  return CORP_DIR_LOADING;
+}
+
+async function downloadCorpDirectory(key: string): Promise<CorpEntry[]> {
   const res = await fetch(`${DART_ENDPOINTS.corp_code_xml}?crtfc_key=${key}`, {
     signal: AbortSignal.timeout(DART_FILE_TIMEOUT_MS),
   });
@@ -757,24 +775,38 @@ export async function loadCorpDirectory(apiKey?: string): Promise<CorpEntry[]> {
     const head = buf.subarray(0, 200).toString("utf8").replace(/\s+/g, " ");
     throw new Error(`[dart] corpCode 응답이 zip이 아님 — ${head}`);
   }
-  const xml = unzipSingleEntry(buf).toString("utf8");
 
   const entries: CorpEntry[] = [];
-  const re =
-    /<corp_code>(\d{8})<\/corp_code>\s*<corp_name>([^<]*)<\/corp_name>(?:\s*<corp_eng_name>[^<]*<\/corp_eng_name>)?\s*<stock_code>([^<]*)<\/stock_code>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml))) {
-    entries.push({
-      corp_code: m[1]!,
-      corp_name: m[2]!.trim(),
-      stock_code: m[3]!.trim(),
-    });
+  const decoder = new StringDecoder("utf8"); // 조각 경계에서 잘린 한글을 이어 붙인다
+  let pending = "";
+  for await (const chunk of unzipSingleEntry(buf)) {
+    pending += decoder.write(chunk);
+    const end = pending.lastIndexOf(CORP_ENTRY_END);
+    if (end === -1) continue;
+    const complete = pending.slice(0, end + CORP_ENTRY_END.length);
+    pending = pending.slice(end + CORP_ENTRY_END.length);
+    for (const m of complete.matchAll(CORP_ENTRY_RE)) {
+      entries.push({
+        corp_code: ownCopy(m[1]!),
+        corp_name: ownCopy(m[2]!.trim()),
+        stock_code: ownCopy(m[3]!.trim()),
+      });
+    }
   }
   if (entries.length === 0) {
     throw new Error("[dart] corpCode 파싱 0건 — XML 형식 변경 가능성. 추측하지 않음.");
   }
   CORP_DIR_CACHE = { ts: Date.now(), entries };
   return entries;
+}
+
+const CORP_ENTRY_END = "</stock_code>";
+const CORP_ENTRY_RE =
+  /<corp_code>(\d{8})<\/corp_code>\s*<corp_name>([^<]*)<\/corp_name>(?:\s*<corp_eng_name>[^<]*<\/corp_eng_name>)?\s*<stock_code>([^<]*)<\/stock_code>/g;
+
+/** 독립된 문자열로 복사. 잘라 낸 문자열은 원문 전체를 메모리에 붙잡아 둘 수 있다 (V8). */
+function ownCopy(s: string): string {
+  return Buffer.from(s, "utf8").toString("utf8");
 }
 
 /** 회사명 부분일치 검색 — 상장 우선 → 이름 짧은 순(정확 일치 우선) */
