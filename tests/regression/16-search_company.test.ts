@@ -5,6 +5,7 @@
  *   파서(unzipSingleEntry)와 생성기가 독립적이어야 자기참조 함정이 없다.
  */
 
+import { deflateRawSync } from "node:zlib";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { z } from "zod";
 
@@ -38,7 +39,7 @@ function stubFetchZip(buf: Buffer) {
   return fn;
 }
 
-describe("search_company 회귀 re-21a~g (WO-124)", () => {
+describe("search_company 회귀 re-21a~j (WO-124)", () => {
   beforeEach(() => {
     process.env.DART_API_KEY = "test-dart-key";
     _resetCorpDirCache();
@@ -47,9 +48,14 @@ describe("search_company 회귀 re-21a~g (WO-124)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("re-21a: zero-dep zip 해제 — deflate(실제 DART 형식)·stored 모두", () => {
-    const xml1 = unzipSingleEntry(ZIP_DEFLATED).toString("utf8");
-    const xml2 = unzipSingleEntry(ZIP_STORED).toString("utf8");
+  it("re-21a: zero-dep zip 해제 — deflate(실제 DART 형식)·stored 모두", async () => {
+    const unzip = async (zip: Buffer) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of unzipSingleEntry(zip)) chunks.push(chunk);
+      return Buffer.concat(chunks).toString("utf8");
+    };
+    const xml1 = await unzip(ZIP_DEFLATED);
+    const xml2 = await unzip(ZIP_STORED);
     expect(xml1).toContain("<corp_code>00121726</corp_code>");
     expect(xml1).toContain("삼양식품");
     expect(xml2).toBe(xml1); // 두 압축 방식 동일 원문 복원
@@ -112,6 +118,50 @@ describe("search_company 회귀 re-21a~g (WO-124)", () => {
       vi.fn(async () => new Response('{"status":"010","message":"등록되지 않은 키"}', { status: 200 })),
     );
     await expect(loadCorpDirectory()).rejects.toThrow(/zip이 아님.*등록되지 않은 키/);
+  });
+
+  it("re-21h: 큰 목록도 조각 경계에서 빠짐없이 읽고, 크기 표시가 없는 zip도 읽는다", async () => {
+    const names = Array.from({ length: 20_000 }, (_, i) => `한글회사이름${i}제이차유동화전문유한회사`);
+    const xml = `<?xml version="1.0"?><result>${names
+      .map((n, i) => `<list><corp_code>${String(i).padStart(8, "0")}</corp_code><corp_name>${n}</corp_name><corp_eng_name>Co. ${i}</corp_eng_name><stock_code> </stock_code></list>`)
+      .join("\n")}</result>`;
+    const body = deflateRawSync(Buffer.from(xml));
+    for (const declaredSize of [body.length, 0]) {
+      const header = Buffer.alloc(30);
+      header.writeUInt32LE(0x04034b50, 0);
+      header.writeUInt16LE(8, 8);
+      header.writeUInt32LE(declaredSize, 18);
+      _resetCorpDirCache();
+      stubFetchZip(Buffer.concat([header, body, Buffer.from("PK\x07\x08 뒤따르는 목차")]));
+      const entries = await loadCorpDirectory();
+      expect(entries.map((e) => e.corp_name)).toEqual(names);
+      expect(entries.at(-1)).toEqual({ corp_code: "00019999", corp_name: names.at(-1), stock_code: "" });
+    }
+  });
+
+  it("re-21i: 동시에 불려도 목록은 한 번만 받고, 실패는 기억하지 않는다", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
+    await expect(Promise.all([loadCorpDirectory(), loadCorpDirectory()])).rejects.toThrow("HTTP 503");
+    const fetchFn = stubFetchZip(ZIP_DEFLATED);
+    const lists = await Promise.all([loadCorpDirectory(), loadCorpDirectory(), loadCorpDirectory()]);
+    expect(lists.map((l) => l.length)).toEqual([4, 4, 4]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-21j: 목록을 통째로 풀지 않는다 — 한 조각의 크기가 작게 유지된다", async () => {
+    const body = deflateRawSync(Buffer.alloc(20_000_000, "가나다라"));
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(8, 8);
+    header.writeUInt32LE(body.length, 18);
+    let total = 0;
+    let largest = 0;
+    for await (const chunk of unzipSingleEntry(Buffer.concat([header, body]))) {
+      total += chunk.length;
+      largest = Math.max(largest, chunk.length);
+    }
+    expect(total).toBe(20_000_000);
+    expect(largest).toBeLessThan(1_000_000);
   });
 
   it("re-21g: 입력 검증 — 1자 query ZodError / listed_only 기본 true", () => {
