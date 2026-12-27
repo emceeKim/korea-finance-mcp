@@ -21,7 +21,8 @@ export const SearchCompanyInputSchema = z.object({
   query: z
     .string()
     .trim()
-    .min(2, "query는 회사명 부분일치 검색어 (2자 이상, 예: 삼양식품)"),
+    .min(2, "query는 회사명 부분일치 검색어 (2자 이상, 예: 삼양식품)")
+    .describe("회사명 부분일치 검색어 (2자 이상, 예: 삼양식품)"),
   listed_only: z
     .boolean()
     .optional()

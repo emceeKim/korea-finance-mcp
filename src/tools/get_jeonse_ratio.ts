@@ -16,14 +16,16 @@ import {
   fetchRoneSeries,
   KNOWN_REGIONS_RONE,
   RONE_BASE_URL,
+  RONE_REGION_DESCRIPTION,
+  RONE_REGION_SCHEMA,
   type RoneRegion,
   type RonePoint,
 } from "../lib/rone.js";
 
 export const GetJeonseRatioInputSchema = z.object({
-  region: z.string().describe("KNOWN_REGIONS_RONE alias"),
-  start_period: z.string().regex(/^\d{6}$/, "start_period는 YYYYMM"),
-  end_period: z.string().regex(/^\d{6}$/, "end_period는 YYYYMM"),
+  region: RONE_REGION_SCHEMA.describe(RONE_REGION_DESCRIPTION),
+  start_period: z.string().regex(/^\d{6}$/, "start_period는 YYYYMM").describe("시작 월 YYYYMM (예: 202401)"),
+  end_period: z.string().regex(/^\d{6}$/, "end_period는 YYYYMM").describe("종료 월 YYYYMM (예: 202412)"),
 });
 
 export type GetJeonseRatioInput = z.infer<typeof GetJeonseRatioInputSchema>;
@@ -32,7 +34,7 @@ export const getJeonseRatioTool = {
   name: "get_jeonse_ratio",
   title: "Korea Jeonse-to-Sale Ratio (R-ONE, Korea-specific)",
   description: [
-    "한국 전세가율 (매매가격 대비 전세가격 비율, 월별, 한국부동산원 R-ONE).",
+    "한국 아파트 전세가율 (평균 매매가격 대비 전세가격 비율, 월별, 한국부동산원 R-ONE).",
     "입력: region (national/seoul/gangnam/seocho/songpa/incheon/busan/daegu/sejong)",
     "      start_period / end_period (YYYYMM)",
     "출력: 월별 시계열 (%, 0~100)",
@@ -87,11 +89,12 @@ export async function executeGetJeonseRatio(input: GetJeonseRatioInput) {
     }
   }
 
-  const lastUpdatedAt = new Date().toISOString();
+  // 기준일 = 가장 최근 데이터의 월 (데이터가 없을 때만 조회 시각)
+  const lastUpdatedAt = points.at(-1)?.date ?? new Date().toISOString();
 
   if (points.length === 0) {
     return buildNoData({
-      source: "한국부동산원 R-ONE (매매가격대비 전세가격 비율)",
+      source: "한국부동산원 R-ONE (월간 평균 매매가격 대비 전세가격_아파트)",
       source_url: RONE_BASE_URL,
       last_updated_at: lastUpdatedAt,
     });
@@ -115,7 +118,7 @@ export async function executeGetJeonseRatio(input: GetJeonseRatioInput) {
   };
 
   return buildResponse({
-    source: "한국부동산원 R-ONE (매매가격대비 전세가격 비율)",
+    source: "한국부동산원 R-ONE (월간 평균 매매가격 대비 전세가격_아파트)",
     source_url: RONE_BASE_URL,
     last_updated_at: lastUpdatedAt,
     data: { meta, points, warnings },

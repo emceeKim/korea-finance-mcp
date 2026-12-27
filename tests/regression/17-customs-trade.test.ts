@@ -146,6 +146,29 @@ describe("get_trade_unit_price 회귀 cu-06~08", () => {
     const result = await executeGetTradeUnitPrice(input);
     expect((result as { data: unknown }).data).toBeNull();
   });
+
+  it("cu-12: imports=true → 수입단가 = 총계행 impDlr ÷ impWgt (스프레드 입력 레그)", async () => {
+    mockFetch.mockResolvedValue([
+      _mockCustomsRow({ country: "US", imp_dlr: 1, imp_wgt: 1, is_total: false }), // 상세행 무시
+      _mockCustomsRow({ hs_code: "1001", country: "ALL", imp_dlr: 4_620_000, imp_wgt: 10_000, exp_dlr: 0, exp_wgt: 0, is_total: true }),
+    ]);
+    const input = GetTradeUnitPriceInputSchema.parse({ hs: "1001", start_ym: "202505", end_ym: "202505", imports: true });
+    const result = await executeGetTradeUnitPrice(input);
+    assertStandardResponse(result, { allowNoData: true });
+    const data = (result as { data: { points: Array<{ unit_price_usd_per_kg: number }>; meta: { direction: string; basis: string } } }).data;
+    expect(data.points[0].unit_price_usd_per_kg).toBe(462); // 4.62M / 10k = 462 USD/kg
+    expect(data.meta.direction).toContain("수입");
+    expect(data.meta.basis).toContain("수입단가");
+  });
+
+  it("cu-13: imports=true인데 수입중량 0 → ÷0 회피(생략)", async () => {
+    mockFetch.mockResolvedValue([
+      _mockCustomsRow({ country: "ALL", imp_dlr: 100, imp_wgt: 0, is_total: true }),
+    ]);
+    const input = GetTradeUnitPriceInputSchema.parse({ hs: "1001", start_ym: "202505", end_ym: "202505", imports: true });
+    const result = await executeGetTradeUnitPrice(input);
+    expect((result as { data: unknown }).data).toBeNull();
+  });
 });
 
 describe("customs lib 유닛 cu-09~11", () => {

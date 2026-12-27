@@ -24,14 +24,16 @@ import {
 export const GetTradeByHsInputSchema = z.object({
   hs: z
     .string()
-    .regex(/^(\d{2}|\d{4}|\d{6}|\d{10})$/, "hs는 2·4·6·10자리 숫자 (예: 8542 4자리 → 6자리 상세행 반환)"),
-  start_ym: z.string().regex(/^\d{6}$/, "start_ym은 YYYYMM (예: 202501)"),
-  end_ym: z.string().regex(/^\d{6}$/, "end_ym은 YYYYMM (예: 202505)"),
+    .regex(/^(\d{2}|\d{4}|\d{6}|\d{10})$/, "hs는 2·4·6·10자리 숫자 (예: 8542 4자리 → 6자리 상세행 반환)")
+    .describe("HS 부호 2·4·6·10자리 숫자 (예: 8542 반도체). 4자리로 조회하면 6자리 상세행을 반환"),
+  start_ym: z.string().regex(/^\d{6}$/, "start_ym은 YYYYMM (예: 202501)").describe("시작 월 YYYYMM (예: 202501)"),
+  end_ym: z.string().regex(/^\d{6}$/, "end_ym은 YYYYMM (예: 202505)").describe("종료 월 YYYYMM (예: 202505)"),
   country: z
     .string()
     .regex(/^[A-Za-z]{2}$/, "country는 영문 2자리 (예: US, CN). 생략 시 전체 국가+총계")
-    .optional(),
-  imports: z.boolean().optional().default(false),
+    .optional()
+    .describe("(선택) 국가코드 영문 2자리 (예: US, CN). 생략 시 전체 국가와 총계"),
+  imports: z.boolean().optional().default(false).describe("true: 수입 / false: 수출(기본)"),
 });
 
 export type GetTradeByHsInput = z.infer<typeof GetTradeByHsInputSchema>;

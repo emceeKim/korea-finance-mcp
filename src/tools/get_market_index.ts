@@ -13,7 +13,10 @@
 import { z } from "zod";
 import { buildResponse, buildNoData } from "../lib/response.js";
 import {
+  KRX_INDEX_SOURCE_URL,
   fetchKrxMarketIndex,
+  krxDateToIso,
+  resolveKrxRange,
   KRX_INDEX_CODES,
   type KrxMarketIndexItem,
   type KrxIndexCode,
@@ -24,8 +27,8 @@ export const GetMarketIndexInputSchema = z.object({
   index_code: z
     .enum(["KOSPI", "KOSDAQ", "KOSPI200"])
     .describe("주요 한국 주식시장 지수"),
-  start: z.string().regex(/^\d{8}$/).optional(),
-  end: z.string().regex(/^\d{8}$/).optional(),
+  start: z.string().regex(/^\d{8}$/).optional().describe("시작일 YYYYMMDD. 미지정 시 종료일 30일 전"),
+  end: z.string().regex(/^\d{8}$/).optional().describe("종료일 YYYYMMDD. 미지정 시 어제"),
 });
 
 export type GetMarketIndexInput = z.infer<typeof GetMarketIndexInputSchema>;
@@ -54,23 +57,12 @@ interface MarketIndexMeta {
   total_days: number;
 }
 
-function defaultDateRange(): { start: string; end: string } {
-  const now = new Date();
-  const end = new Date(now.getTime() - 24 * 3600 * 1000);
-  const start = new Date(end.getTime() - 30 * 24 * 3600 * 1000);
-  const fmt = (d: Date): string =>
-    `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
-  return { start: fmt(start), end: fmt(end) };
-}
-
 export async function executeGetMarketIndex(
   input: GetMarketIndexInput,
 ): Promise<ToolResponse<KrxMarketIndexItem[]>> {
   const validated = GetMarketIndexInputSchema.parse(input);
 
-  const { start: defStart, end: defEnd } = defaultDateRange();
-  const start = validated.start ?? defStart;
-  const end = validated.end ?? defEnd;
+  const { start, end } = resolveKrxRange(validated.start, validated.end);
 
   const items = await fetchKrxMarketIndex({
     index_code: validated.index_code,
@@ -81,7 +73,7 @@ export async function executeGetMarketIndex(
   if (items.length === 0) {
     return buildNoData({
       source: "KRX (공공데이터포털 경유)",
-      source_url: "https://www.data.go.kr/data/15094808/openapi.do",
+      source_url: KRX_INDEX_SOURCE_URL,
       last_updated_at: new Date().toISOString(),
       warnings: [`${validated.index_code} 기간 ${start}~${end} 0건. 영업일 +1 갱신.`],
     });
@@ -100,8 +92,8 @@ export async function executeGetMarketIndex(
 
   return buildResponse<KrxMarketIndexItem[]>({
     source: "KRX (공공데이터포털 경유)",
-    source_url: "https://www.data.go.kr/data/15094808/openapi.do",
-    last_updated_at: new Date().toISOString(),
+    source_url: KRX_INDEX_SOURCE_URL,
+    last_updated_at: krxDateToIso(latest.basDt),
     data: items,
     meta: meta as unknown as Record<string, unknown>,
   });

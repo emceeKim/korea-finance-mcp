@@ -3,12 +3,8 @@
  *
  * ECOS 통계 코드를 한글 키워드로 검색한다. `get_indicator` 호출 전 단계.
  *
- * v0.1 설계 결정 (CONTRIBUTING.md §2 준수):
- *   - Layer A는 `src/lib/*` 수정 금지 → ECOS 검색 API 직접 호출 불가
- *   - 대신 **정적 사전 + ECOS 공식 검색 URL 안내** 방식 채택
- *   - 사전에 등록된 통계는 한국은행 ECOS 공식 통계표에서 1회 사람이 검증한 코드만
- *   - 사전 미적중 시 `buildNoData` + 공식 검색 URL 안내 (환각 0%)
- *   - v0.2에서 `lib/ecos.ts`에 `fetchEcosStatTableList()` 추가 후 전체 검색 활성화 (issue로 등록)
+ * 정적 사전(`src/lib/known-indicators.ts`) 검색 + 미적중 시 ECOS 공식 검색 URL 안내.
+ * 사전에는 ECOS 응답으로 이름·주기·단위를 확인한 항목만 있다.
  *
  * @see CONTRIBUTING.md §도구 1개 추가 5단계
  * @see CONTRIBUTING.md §1.1 환각 방지 5규칙
@@ -16,6 +12,11 @@
 
 import { z } from "zod";
 import { buildResponse, buildNoData } from "../lib/response.js";
+import {
+  INDICATOR_ITEMS,
+  KNOWN_INDICATORS,
+  type KnownIndicatorMeta,
+} from "../lib/known-indicators.js";
 import type { ToolResponse } from "../types.js";
 
 // ============================================================
@@ -26,8 +27,8 @@ export const SearchIndicatorInputSchema = z.object({
     .string()
     .min(1)
     .describe(
-      "한글 검색어 (예: '기준금리', '환율'). " +
-        "v0.1은 정적 사전 검색이라 키워드가 좁다. 결과 없을 시 ECOS 공식 검색 URL 안내.",
+      "한글 검색어 (예: '기준금리', '원달러 환율', '국고채 3년', '코스피', 'GDP'). " +
+        "결과가 없으면 ECOS 공식 검색 URL을 안내한다.",
     ),
   limit: z
     .number()
@@ -48,8 +49,8 @@ export const searchIndicatorTool = {
   title: "Search Korea ECOS Indicator Codes",
   description:
     "한국은행 ECOS의 통계 코드를 한글 키워드로 검색한다. " +
-    "결과를 받은 다음 `get_indicator(indicator_code=...)`로 실제 값을 조회한다. " +
-    "v0.1은 정적 사전 기반 (CONTRIBUTING §2의 lib/* 보호 정책 준수). " +
+    "결과의 code·item_code1·cycle을 `get_indicator` 또는 `get_timeseries`에 그대로 넘겨 값을 조회한다. " +
+    "금리·환율·물가·통화량·GDP·주가지수·국제수지 등 검증된 지표만 등록되어 있으며, " +
     "사전에 없는 키워드는 ECOS 공식 검색 사이트로 안내한다.",
   inputSchema: SearchIndicatorInputSchema,
   annotations: {
@@ -64,6 +65,8 @@ export const searchIndicatorTool = {
 export interface IndicatorSearchResult {
   /** ECOS 통계 코드 (예: "722Y001"). */
   code: string;
+  /** 항목 코드 — get_indicator/get_timeseries의 item_code1에 그대로 사용. */
+  item_code1: string;
   /** 한글 통계명. */
   name: string;
   /** 추천 주기 (D/M/Q/S/Y). */
@@ -75,104 +78,9 @@ export interface IndicatorSearchResult {
 }
 
 // ============================================================
-// [4] 정적 사전 — 한국은행 ECOS 공식 통계표에서 1회 검증한 코드만 등록
+// [4] 정적 사전 — src/lib/known-indicators.ts (다른 도구와 공유)
 // ============================================================
-/**
- * ⚠️ 양보 불가: 본 사전에 항목 추가 시 한국은행 ECOS 공식 통계표
- * (https://ecos.bok.or.kr/#/Short/Search) 에서 코드·주기·단위를 실측 확인할 것.
- *
- * 추측·기억 기반 추가 금지 (CONTRIBUTING §1.1 환각 방지 #2).
- *
- * v0.1 등록 항목 (CONTRIBUTING.md §3에 예시로 명시된 2개):
- *   - 722Y001 한국은행 기준금리
- *   - 731Y001 원/달러 환율
- *
- * v0.2 확장 계획:
- *   - `lib/ecos.ts`에 `fetchEcosStatTableList()` 추가
- *   - 한국은행 100대 통계지표 자동 수집
- */
-/**
- * v0.2 export 추가 — `get_dashboard` 등 다른 도구가 동일 사전을 참조.
- * @public 도구 영역 데이터 공유. lib/* 무수정 룰 우회 (도구 → 도구 import).
- *   v0.3에서 `src/data/known-indicators.ts` 분리 검토.
- */
-/**
- * WO-070 (2026-05-25): 다항목 통계 메타 확장.
- *
- * 통념파괴: "ECOS 코드 1개 = 단일 지표"라는 통념이 깨졌다.
- *   722Y001은 *48개 sub-item*을 가진 다항목 통계 (기준금리 + 콜금리 + 여수신금리 ...).
- *   item_code1을 안 주면 ECOS가 임의 첫 행 반환 → 사용자/LLM이 잘못된 값 받음.
- *
- * → 다항목 통계는 **default_item_code1을 사전에 명시**하고,
- *   응답값이 **expected_range** 밖이면 *경고와 함께 거부*한다 (환각 차단 서버 측 강화).
- *
- * @see wiki/korea-finance-mcp/work-orders.md WO-070
- */
-export interface KnownIndicatorMeta {
-  code: string;
-  name: string;
-  cycle: "D" | "M" | "Q" | "S" | "Y";
-  unit: string;
-  keywords: ReadonlyArray<string>;
-  /** 다항목 통계 여부. true면 default_item_code1 필수. */
-  multi_item?: boolean;
-  /** 다항목 통계일 때 자동 부착할 ITEM_CODE (ECOS StatisticItemList API로 역검증 완료한 것만). */
-  default_item_code1?: string;
-  /** 응답값 현실 범위 [min, max]. 밖이면 경고. 미지정이면 검증 생략. */
-  expected_range?: readonly [number, number];
-}
-
-export const KNOWN_INDICATORS: ReadonlyArray<KnownIndicatorMeta> = [
-  {
-    code: "722Y001",
-    name: "한국은행 기준금리",
-    cycle: "M", // WO-070: D → M (월별이 일반 사용 빈도 높음, 일별 데이터는 동일 값 반복)
-    unit: "연%",
-    keywords: ["기준금리", "정책금리", "BOK 금리", "한은 금리"],
-    // WO-070 (2026-05-25): 다항목 통계 (48 sub-items). ECOS StatisticItemList 역검증 결과:
-    //   ITEM_CODE 0101000: 1999~현재, DATA_CNT M=324 (가장 활발) → 한국은행 기준금리 가설.
-    //   ITEM_CODE 0102000: 1994~현재, DATA_CNT M=388 → 콜금리 가설.
-    //   ITEM_CODE 0109000: 1994~2013 (폐지)
-    // ⚠️ default_item_code1은 주인님 ECOS 실 호출 검증 후 확정 (WO-070-A 결과 대기).
-    multi_item: true,
-    default_item_code1: "0101000", // 가설: 한국은행 기준금리. WO-070-A 검증 후 확정/수정.
-    expected_range: [0.25, 8.0], // 한국 기준금리 역사적 범위 (IMF 직후 ~10% 제외하고 일반 0.5~5%)
-  },
-  {
-    code: "731Y001",
-    name: "원/달러 환율",
-    cycle: "D",
-    unit: "원",
-    keywords: ["환율", "원달러", "원/달러", "달러", "USD", "USD/KRW"],
-    expected_range: [800, 2000], // 한국 원달러 역사적 범위
-  },
-  // WO-021 (2026-05-25): ECOS StatisticTableList API 역검증 통과 2건 활성.
-  // STAT_NAME은 API 응답 그대로 (환각 방지 양보 불가).
-  {
-    code: "901Y009",
-    name: "소비자물가지수", // ECOS STAT_NAME: "4.2.1. 소비자물가지수"
-    cycle: "M",
-    unit: "지수",
-    keywords: ["CPI", "소비자물가", "물가", "물가지수", "인플레이션"],
-    // CPI는 100 기준 (2020=100 또는 2015=100). 일반적으로 80~150 범위.
-    expected_range: [70, 200],
-  },
-  {
-    code: "101Y004",
-    name: "M2 상품별 구성내역(평잔, 원계열)", // ECOS STAT_NAME 그대로
-    cycle: "M",
-    unit: "조원",
-    keywords: ["M2", "통화량", "광의통화", "통화공급", "유동성"],
-    // M2는 다항목일 가능성 매우 높음 (WO-070-A 추가 검증 필요).
-    // 현재값(2026년경) 약 4000~5000조원 범위.
-    expected_range: [2000, 10000],
-  },
-  // WO-018/021 비활성 (검증 실패 — ECOS StatisticTableList ❌):
-  //   200Y001 GDP / 901Y012 실업률 / 098Y001 KOSPI
-  // WO-021 보류 (코드 존재하나 *우리 추측 의미와 다름*):
-  //   101Y003 (M2 계절조정계열, 우리는 M1 추측) / 731Y002 (대미달러환율, 우리는 엔 추측)
-  // 다음 라운드 ECOS 웹 검색 또는 StatisticItemList로 정확 코드 확인 후 추가.
-];
+export { KNOWN_INDICATORS, type KnownIndicatorMeta };
 
 // ECOS 공식 검색 페이지 URL
 const ECOS_SEARCH_URL = "https://ecos.bok.or.kr/#/Short/Search";
@@ -185,7 +93,7 @@ const ECOS_SEARCH_URL = "https://ecos.bok.or.kr/#/Short/Search";
  *
  * 흐름:
  *   1. 입력 검증 (Zod)
- *   2. 정적 사전에서 키워드 매칭 (대소문자·공백 무시)
+ *   2. 정적 사전에서 키워드 매칭 (대소문자·공백·기호 무시), 가장 구체적인 일치부터 정렬
  *   3. 매칭 0건 → `buildNoData` + ECOS 공식 검색 URL 안내
  *   4. 매칭 있으면 `buildResponse` (limit 적용)
  */
@@ -195,32 +103,41 @@ export async function executeSearchIndicator(
   const validated = SearchIndicatorInputSchema.parse(input);
   const normalizedQuery = normalizeKeyword(validated.query);
 
-  // 정적 사전 매칭
-  const matches: IndicatorSearchResult[] = [];
-  for (const item of KNOWN_INDICATORS) {
-    const matched = item.keywords.filter((kw) =>
-      normalizeKeyword(kw).includes(normalizedQuery),
-    );
-    // 통계명 자체도 매칭에 포함
-    const nameHit = normalizeKeyword(item.name).includes(normalizedQuery);
-
-    if (matched.length > 0 || nameHit) {
-      matches.push({
+  const entries = [
+    ...KNOWN_INDICATORS.map((k) => ({ ...k, item_code1: k.default_item_code1 })),
+    ...INDICATOR_ITEMS,
+  ];
+  const scored: Array<{ score: number; leftover: string; result: IndicatorSearchResult }> = [];
+  for (const item of entries) {
+    const hits = [...item.keywords, item.name]
+      .map((kw) => ({ kw, score: matchScore(normalizeKeyword(kw), normalizedQuery) }))
+      .filter((h) => h.score > 0);
+    if (hits.length === 0) continue;
+    const best = Math.max(...hits.map((h) => h.score));
+    // 검색어 일부만 맞은 경우: 여러 키워드가 덮은 글자 수의 합 ("엔화 환율" → 엔화+환율인 원/엔이 환율만 맞은 원/달러보다 위)
+    const leftover = best >= 1000 ? "" : uncovered(normalizedQuery, hits.map((h) => normalizeKeyword(h.kw)));
+    scored.push({
+      score: best >= 1000 ? best : normalizedQuery.length - leftover.length,
+      leftover,
+      result: {
         code: item.code,
+        item_code1: item.item_code1,
         name: item.name,
         cycle: item.cycle,
         unit: item.unit,
-        matched_keywords: nameHit
-          ? [...matched, `(통계명: ${item.name})`]
-          : matched,
-      });
-    }
+        matched_keywords: hits.map((h) => h.kw),
+      },
+    });
   }
+  // 동점이면 사전 순서 유지 (대표 지표 우선)
+  scored.sort((a, b) => b.score - a.score);
+  const matches = scored.map((s) => s.result);
+  const unmatched = (scored[0]?.leftover ?? "").replace(FILLER_WORDS, "");
 
   // 결과 0건 → buildNoData
   if (matches.length === 0) {
     return buildNoData({
-      source: "한국은행 ECOS API (정적 사전, v0.1)",
+      source: "한국은행 ECOS API (정적 사전)",
       source_url: ECOS_SEARCH_URL,
       last_updated_at: new Date().toISOString(),
     });
@@ -230,21 +147,27 @@ export async function executeSearchIndicator(
   const limited = matches.slice(0, validated.limit);
 
   return buildResponse<IndicatorSearchResult[]>({
-    source: "한국은행 ECOS API (정적 사전, v0.1)",
+    source: "한국은행 ECOS API (정적 사전)",
     source_url: ECOS_SEARCH_URL,
     // 정적 사전은 외부 API가 last_updated_at을 안 주므로 현재 시각 사용
     // (CONTRIBUTING §1.1 #4 예외 조항: API가 안 주는 경우)
     last_updated_at: new Date().toISOString(),
     data: limited,
     warnings: [
-      `v0.1은 정적 사전 기반 (등록 ${KNOWN_INDICATORS.length}건). ` +
-        `사전 미적중 시 ECOS 공식 검색에서 직접 확인: ${ECOS_SEARCH_URL}`,
+      ...(unmatched
+        ? [
+            `'${unmatched}'에 해당하는 등록 지표가 없어 나머지 단어로 찾은 결과입니다. ` +
+              "찾는 지표가 맞는지 이름을 확인하세요.",
+          ]
+        : []),
+      `검증된 지표 ${entries.length}건 안에서 찾은 결과입니다. ` +
+        `찾는 지표가 없으면 ECOS 공식 검색에서 직접 확인: ${ECOS_SEARCH_URL}`,
       "통계 코드는 ECOS 운영에 따라 변경될 수 있음 — 공식 사이트 확인 권장.",
     ],
     meta: {
       total_matches: matches.length,
       returned: limited.length,
-      dictionary_size: KNOWN_INDICATORS.length,
+      dictionary_size: entries.length,
       query_normalized: normalizedQuery,
     },
   });
@@ -253,10 +176,30 @@ export async function executeSearchIndicator(
 // ============================================================
 // [6] 헬퍼
 // ============================================================
-/**
- * 검색 키워드 정규화 — 공백 제거 + 소문자화.
- * 한글은 대소문자 영향 없으나 영문(USD 등)을 위해 소문자화.
- */
+/** 지표를 가리키지 않는 말 — "일치하지 않은 단어" 안내에서 제외. */
+const FILLER_WORDS = /한국|국내|우리나라|최근|현재|오늘|최신|추이|조회|알려줘|보여줘|지표|통계|얼마/g;
+
+/** 검색어에서 어느 키워드에도 걸리지 않은 부분. 긴 키워드부터 지운다. */
+function uncovered(query: string, keywords: string[]): string {
+  return [...keywords]
+    .sort((a, b) => b.length - a.length)
+    .reduce((rest, kw) => rest.split(kw).join(""), query);
+}
+
+/** 검색 키워드 정규화 — 공백·구분 기호 제거 + 소문자화 ("USD/KRW" ≒ "usdkrw"). */
 function normalizeKeyword(s: string): string {
-  return s.replace(/\s+/g, "").toLowerCase();
+  return s.replace(/[\s/·,()\-]+/g, "").toLowerCase();
+}
+
+/**
+ * 일치 점수. 0이면 불일치.
+ *   완전 일치 > 키워드가 검색어를 포함 > 검색어가 키워드를 포함 ("원달러 환율 알려줘" ⊃ "원달러").
+ * 같은 등급에서는 더 많은 글자가 겹칠수록 높다. 한 글자 키워드는 오탐이 많아 역방향 매칭에서 제외.
+ */
+function matchScore(keyword: string, query: string): number {
+  if (query === "") return 0;
+  if (keyword === query) return 2000;
+  if (keyword.includes(query)) return 1000 + query.length;
+  if (keyword.length >= 2 && query.includes(keyword)) return keyword.length;
+  return 0;
 }

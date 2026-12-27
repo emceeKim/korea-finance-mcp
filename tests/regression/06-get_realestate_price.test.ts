@@ -13,6 +13,7 @@ vi.mock("../../src/lib/realestate.js", async (importOriginal) => {
   return {
     ...actual,
     fetchRtmsTrades: vi.fn(),
+    rateLimitDelay: vi.fn().mockResolvedValue(undefined), // 배치 테스트 0ms
   };
 });
 
@@ -136,5 +137,84 @@ describe("get_realestate_price 회귀 re-08~13", () => {
     const result = await executeGetRealEstatePrice(input);
     // ZodError 안 던짐. RTMS 빈 응답 → INFO-200 fallback.
     expect(result).toBeDefined();
+  });
+});
+
+// ============================================================
+// v1.9 배치 (re-20~23) — region_codes[] 지역 배치
+//   근거: 텔레메트리 30일 1,693콜(전체 33%, 최다) = 시군구 코드 순회 패턴
+// ============================================================
+describe("get_realestate_price 배치 re-20~23", () => {
+  beforeEach(() => mockFetch.mockReset());
+
+  it("re-20: region_codes 3개 → 지역별 분리 반환 + 호출 3회", async () => {
+    mockFetch
+      .mockResolvedValueOnce([_mockRtmsTrade({ complex_name: "A아파트" })])
+      .mockResolvedValueOnce([
+        _mockRtmsTrade({ complex_name: "B아파트" }),
+        _mockRtmsTrade({ complex_name: "C아파트" }),
+      ])
+      .mockResolvedValueOnce([_mockRtmsTrade({ complex_name: "D아파트" })]);
+
+    const input = GetRealEstatePriceInputSchema.parse({
+      region_codes: ["11680", "11650", "41135"],
+      year_month: "202405",
+    });
+    const result = await executeGetRealEstatePrice(input);
+    assertStandardResponse(result, { allowNoData: true });
+
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    const data = (result as {
+      data: {
+        meta: { mode: string; regions_requested: number; regions_with_data: number; total_data_count: number };
+        regions: Array<{ region_code: string; data_count: number; trades: unknown[] }>;
+      };
+    }).data;
+    expect(data.meta.mode).toBe("batch");
+    expect(data.meta.regions_requested).toBe(3);
+    expect(data.meta.total_data_count).toBe(4);
+    expect(data.regions.map((r) => r.region_code)).toEqual(["11680", "11650", "41135"]);
+    expect(data.regions[1].data_count).toBe(2); // 지역별 귀속이 섞이지 않아야 함
+  });
+
+  it("re-21: 배치 중 일부 지역 INFO-200 → 그 지역만 0건 + 경고, 나머지는 반환", async () => {
+    mockFetch
+      .mockResolvedValueOnce([_mockRtmsTrade()])
+      .mockRejectedValueOnce(new Error("INFO-200 해당하는 데이터가 없습니다"))
+      .mockResolvedValueOnce([_mockRtmsTrade()]);
+
+    const input = GetRealEstatePriceInputSchema.parse({
+      region_codes: ["11680", "11650", "41135"],
+      year_month: "202405",
+    });
+    const result = await executeGetRealEstatePrice(input);
+    const data = (result as {
+      data: { meta: { regions_with_data: number }; regions: Array<{ data_count: number }>; warnings: string[] };
+    }).data;
+    expect(data.meta.regions_with_data).toBe(2);
+    expect(data.regions[1].data_count).toBe(0);
+    expect(data.warnings.some((w) => w.includes("11650"))).toBe(true); // 어느 지역인지 식별 가능
+  });
+
+  it("re-22: region_code와 region_codes 동시 지정 → 명확한 에러", async () => {
+    const input = GetRealEstatePriceInputSchema.parse({
+      region_code: "11680",
+      region_codes: ["11680", "11650"],
+      year_month: "202405",
+    });
+    await expect(executeGetRealEstatePrice(input)).rejects.toThrow(/동시에 사용할 수 없습니다/);
+  });
+
+  it("re-23: 둘 다 없으면 에러 / 배치 전량 0건이면 buildNoData", async () => {
+    const noneInput = GetRealEstatePriceInputSchema.parse({ year_month: "202405" });
+    await expect(executeGetRealEstatePrice(noneInput)).rejects.toThrow(/중 하나는 필수/);
+
+    mockFetch.mockResolvedValue([]);
+    const input = GetRealEstatePriceInputSchema.parse({
+      region_codes: ["11680", "11650"],
+      year_month: "202405",
+    });
+    const result = await executeGetRealEstatePrice(input);
+    expect((result as { data: unknown }).data).toBeNull();
   });
 });

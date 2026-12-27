@@ -12,6 +12,7 @@
  * 본 파일은 다른 도구 회귀 테스트의 표준 패턴이다.
  */
 
+import { serializeForMcp } from "../../src/lib/response.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { assertStandardResponse, makeEcosResponse, makeEmptyEcosResponse } from "../setup.js";
 
@@ -137,5 +138,108 @@ describe("get_indicator — 회귀 5건", () => {
     ).rejects.toThrow();
     // 네트워크 호출이 일어나면 안 됨 — Zod에서 잘렸어야 함
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+// ============================================================
+// v1.9 include_delta (#6~#8) — 직전 발표치 대비 변화
+//   양보 불가: 변화가 작아도 값을 숨기지 않는다(추가 API 호출 0, meta 플래그만).
+// ============================================================
+describe("get_indicator — include_delta 회귀 3건", () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    ecos.clearEcosCache();
+  });
+
+  it("#6: include_delta=true → 직전값·변화율 meta 포함 (추가 API 호출 0)", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeEcosResponse([
+        { TIME: "202403", DATA_VALUE: "3.00" },
+        { TIME: "202404", DATA_VALUE: "3.50" },
+      ]),
+    );
+    const result = await executeGetIndicator({
+      indicator_code: "722Y001",
+      cycle: "M",
+      include_delta: true,
+    });
+    assertStandardResponse(result);
+    expect(mockFetch).toHaveBeenCalledTimes(1); // 델타 때문에 추가 호출하지 않는다
+    const meta = (result as { meta?: Record<string, unknown> }).meta!;
+    expect(meta.previous_period).toBe("202403");
+    expect(meta.previous_value).toBe(3);
+    expect(meta.change_abs).toBe(0.5);
+    expect(meta.change_pct).toBeCloseTo(16.6667, 3);
+    // 값 자체는 항상 반환
+    expect((result as { data: { value: number } }).data.value).toBe(3.5);
+  });
+
+  it("#7: 변화가 미미해도 값을 절대 숨기지 않는다 (임계치 게이팅은 호출측 몫)", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeEcosResponse([
+        { TIME: "202403", DATA_VALUE: "3.50" },
+        { TIME: "202404", DATA_VALUE: "3.50" },
+      ]),
+    );
+    const result = await executeGetIndicator({
+      indicator_code: "722Y001",
+      cycle: "M",
+      include_delta: true,
+    });
+    const r = result as { data: { value: number } | null; meta?: Record<string, unknown> };
+    expect(r.data).not.toBeNull(); // buildNoData로 둔갑시키지 않음
+    expect(r.data!.value).toBe(3.5);
+    expect(r.meta!.change_pct).toBe(0);
+  });
+
+  it("#8: 직전 유효값 없음 → 추측 대신 delta_note (기본값 false면 델타 필드 자체가 없음)", async () => {
+    mockFetch.mockResolvedValueOnce(makeEcosResponse([{ TIME: "202404", DATA_VALUE: "3.50" }]));
+    const only = await executeGetIndicator({
+      indicator_code: "722Y001",
+      cycle: "M",
+      include_delta: true,
+    });
+    const m1 = (only as { meta?: Record<string, unknown> }).meta!;
+    expect(m1.delta_note).toMatch(/직전 유효 발표치가 없어/);
+    expect(m1.change_pct).toBeUndefined();
+
+    mockFetch.mockResolvedValueOnce(
+      makeEcosResponse([
+        { TIME: "202403", DATA_VALUE: "3.00" },
+        { TIME: "202404", DATA_VALUE: "3.50" },
+      ]),
+    );
+    const off = await executeGetIndicator({ indicator_code: "722Y001", cycle: "M" });
+    const m2 = (off as { meta?: Record<string, unknown> }).meta!;
+    expect(m2.previous_value).toBeUndefined(); // 기본 false — 기존 응답 형태 불변
+  });
+
+  it("#9: 항목이 섞인 응답에서 다른 항목의 값을 '직전 값'으로 쓰지 않는다", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeEcosResponse([
+        { TIME: "202403", DATA_VALUE: "900", ITEM_CODE1: "0000002" },
+        { TIME: "202403", DATA_VALUE: "1300", ITEM_CODE1: "0000001" }, // 바로 앞 달의 마지막 행은 다른 항목
+        { TIME: "202404", DATA_VALUE: "1350", ITEM_CODE1: "0000001" },
+        { TIME: "202404", DATA_VALUE: "910", ITEM_CODE1: "0000002" },
+      ]),
+    );
+    const r = await executeGetIndicator({ indicator_code: "999Y999", cycle: "M", include_delta: true });
+    expect((r as { meta?: Record<string, unknown> }).meta).toMatchObject({ previous_period: "202403", previous_value: 900, change_abs: 10 });
+    // 계산만 하고 화면에는 나오지 않던 문제 — 실제로 전달되는 글자에서 확인
+    const { text } = serializeForMcp(r).content[0]!;
+    expect(text).toMatch(/🔎 조회 정보: .*"previous_value":900.*"change_pct":1\.1111/);
+    expect(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("\n\n---\n")))).toMatchObject({ value: 910 });
+  });
+
+  it("#10: 같은 시점의 행이 여러 번 와도 직전 값은 이전 시점에서 찾는다", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeEcosResponse([
+        { TIME: "202403", DATA_VALUE: "900", ITEM_CODE1: "0000002" },
+        { TIME: "202404", DATA_VALUE: "905", ITEM_CODE1: "0000002" },
+        { TIME: "202404", DATA_VALUE: "910", ITEM_CODE1: "0000002" },
+      ]),
+    );
+    const r = await executeGetIndicator({ indicator_code: "999Y999", cycle: "M", include_delta: true });
+    expect((r as { meta?: Record<string, unknown> }).meta).toMatchObject({ previous_period: "202403", previous_value: 900 });
   });
 });

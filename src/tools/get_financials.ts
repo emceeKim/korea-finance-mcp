@@ -21,7 +21,7 @@ import {
 import type { ToolResponse } from "../types.js";
 
 export const GetFinancialsInputSchema = z.object({
-  corp_code: z.string().regex(/^\d{8}$/, "corp_code는 8자리 숫자"),
+  corp_code: z.string().regex(/^\d{8}$/, "corp_code는 8자리 숫자").describe("DART 회사 고유번호 8자리 (예: 00126380 삼성전자). 모르면 search_company 먼저 사용"),
   year: z.number().int().min(2015).max(2030).describe("4자리 사업연도"),
   report_type: z
     .enum(["annual", "semi", "q1", "q3"])

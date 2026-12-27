@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * korea-finance-mcp — MCP Server Entry
  *
@@ -20,7 +21,10 @@ import { z } from "zod";
 import { config } from "dotenv";
 
 import { serializeForMcp } from "./lib/response.js";
+import { extractKeywords } from "./lib/metrics-input.js";
 import { withMetrics } from "./lib/operational-metrics.js";
+import { toInputSchema } from "./lib/tool-schema.js";
+import { SERVER_VERSION } from "./lib/version.js";
 import {
   getIndicatorTool,
   executeGetIndicator,
@@ -131,6 +135,29 @@ import {
   executeGetTradeUnitPrice,
   GetTradeUnitPriceInputSchema,
 } from "./tools/get_trade_unit_price.js";
+// 요청 #2·#5 (v1.6): DART 주요계정 배치/다중 — 매출 나우캐스트
+import {
+  dartSingleAccountTool,
+  executeDartSingleAccount,
+  DartSingleAccountInputSchema,
+} from "./tools/dart_single_account.js";
+import {
+  dartMultiAccountTool,
+  executeDartMultiAccount,
+  DartMultiAccountInputSchema,
+} from "./tools/dart_multi_account.js";
+// 요청 #1 (v1.7): 관세청 시군구별 품목별 수출입 — 밀양 kill-switch 통과
+import {
+  getTradeBySigunguTool,
+  executeGetTradeBySigungu,
+  GetTradeBySigunguInputSchema,
+} from "./tools/get_trade_by_sigungu.js";
+// v1.10: KRX ETF 시세 (25번째) — get_stock_price는 ETF 미포함(별도 데이터셋) 갭 해소
+import {
+  getEtfPriceTool,
+  executeGetEtfPrice,
+  GetEtfPriceInputSchema,
+} from "./tools/get_etf_price.js";
 
 // ============================================================
 // 환경변수 로드 (.env)
@@ -355,6 +382,45 @@ const TOOLS: ToolDefinition[] = [
     execute: async (input) =>
       executeGetTradeUnitPrice(GetTradeUnitPriceInputSchema.parse(input)),
   },
+  // 요청 #2·#5 — DART 주요계정 배치/다중 (매출 나우캐스트). 21 → 23 도구.
+  {
+    name: dartSingleAccountTool.name,
+    title: dartSingleAccountTool.title,
+    description: dartSingleAccountTool.description,
+    inputSchema: dartSingleAccountTool.inputSchema,
+    annotations: dartSingleAccountTool.annotations,
+    execute: async (input) =>
+      executeDartSingleAccount(DartSingleAccountInputSchema.parse(input)),
+  },
+  {
+    name: dartMultiAccountTool.name,
+    title: dartMultiAccountTool.title,
+    description: dartMultiAccountTool.description,
+    inputSchema: dartMultiAccountTool.inputSchema,
+    annotations: dartMultiAccountTool.annotations,
+    execute: async (input) =>
+      executeDartMultiAccount(DartMultiAccountInputSchema.parse(input)),
+  },
+  // 요청 #1 — 시군구별 품목별 수출 (밀양 kill-switch). 23 → 24 도구.
+  {
+    name: getTradeBySigunguTool.name,
+    title: getTradeBySigunguTool.title,
+    description: getTradeBySigunguTool.description,
+    inputSchema: getTradeBySigunguTool.inputSchema,
+    annotations: getTradeBySigunguTool.annotations,
+    execute: async (input) =>
+      executeGetTradeBySigungu(GetTradeBySigunguInputSchema.parse(input)),
+  },
+  // v1.10 — ETF 시세 (GetSecuritiesProductInfoService, get_stock_price와 별개 데이터셋). 24 → 25 도구.
+  {
+    name: getEtfPriceTool.name,
+    title: getEtfPriceTool.title,
+    description: getEtfPriceTool.description,
+    inputSchema: getEtfPriceTool.inputSchema,
+    annotations: getEtfPriceTool.annotations,
+    execute: async (input) =>
+      executeGetEtfPrice(GetEtfPriceInputSchema.parse(input)),
+  },
 ];
 
 // ============================================================
@@ -363,7 +429,7 @@ const TOOLS: ToolDefinition[] = [
 const server = new Server(
   {
     name: "korea-finance-mcp",
-    version: "1.5.0", // v1.5 — 관세청 수출입실적 get_trade_by_hs(20) + get_trade_unit_price(21)
+    version: SERVER_VERSION,
   },
   {
     capabilities: {
@@ -378,7 +444,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     name: t.name,
     ...(t.title && { title: t.title }), // WO-085 Anthropic Directory 필수
     description: t.description,
-    inputSchema: zodToJsonSchema(t.inputSchema),
+    inputSchema: toInputSchema(t.inputSchema),
     ...(t.annotations && { annotations: t.annotations }), // WO-085
   })),
 }));
@@ -415,110 +481,13 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
 });
 
 // ============================================================
-// 운영 메트릭 키워드 추출 (v1.2) — 공개정보만 (지역·매물·종목·지표). 사용자 식별 정보 0.
-// 규약: [[korea-finance-mcp/realestate-demand-collection-design]] §2
-// ============================================================
-function extractKeywords(name: string, input: unknown): string[] {
-  const i = (input ?? {}) as Record<string, unknown>;
-  const s = (v: unknown): string | null =>
-    v === undefined || v === null || v === "" ? null : String(v);
-  let keys: (string | null)[];
-  switch (name) {
-    case "get_realestate_price":
-      keys = [s(i.region_code), s(i.property_type) ?? "apt"];
-      break;
-    case "track_apartment_trend":
-      keys = [s(i.region_code), s(i.apt_name), s(i.property_type) ?? "apt", s(i.area)];
-      break;
-    case "get_housing_index":
-    case "get_jeonse_ratio":
-      keys = [s(i.region)];
-      break;
-    case "correlate_macro_realestate":
-      keys = [s(i.region), s(i.macro_code)];
-      break;
-    case "get_indicator":
-    case "get_timeseries":
-      keys = [s(i.indicator_code)];
-      break;
-    case "search_indicator":
-      keys = [s(i.query)];
-      break;
-    case "get_trade_by_hs":
-    case "get_trade_unit_price":
-      keys = [s(i.hs), s(i.country)];
-      break;
-    case "compare_indicators":
-      keys = Array.isArray(i.indicator_codes)
-        ? (i.indicator_codes as unknown[]).map((x) => String(x))
-        : [];
-      break;
-    case "get_stock_price":
-    case "correlate_macro_stock":
-      keys = [s(i.ticker)];
-      break;
-    case "correlate_stock_realestate":
-      keys = [s(i.ticker), s(i.region)];
-      break;
-    case "search_company":
-      keys = [s(i.query) ?? s(i.name)];
-      break;
-    case "get_disclosure":
-    case "get_financials":
-    case "get_major_holdings":
-    case "get_executive_holdings":
-      keys = [s(i.corp_code) ?? s(i.corp_name) ?? s(i.company)];
-      break;
-    default:
-      keys = [];
-  }
-  return keys.filter((k): k is string => Boolean(k));
-}
-
-// ============================================================
-// Zod → JSON Schema (간이 변환 — MCP 표준 응답용)
-// ============================================================
-function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
-  // v0.x: Zod 스키마를 JSON Schema로 정밀 변환하는 라이브러리는 v0.2에서 도입.
-  // 현재는 도구 description에 입력 설명을 충분히 담아 우회.
-  if (schema instanceof z.ZodObject) {
-    const shape = schema.shape as Record<string, z.ZodTypeAny>;
-    const properties: Record<string, unknown> = {};
-    const required: string[] = [];
-    for (const [key, value] of Object.entries(shape)) {
-      properties[key] = {
-        type: zodTypeName(value),
-        description: value.description ?? "",
-      };
-      if (!value.isOptional()) required.push(key);
-    }
-    return {
-      type: "object",
-      properties,
-      required,
-    };
-  }
-  return { type: "object" };
-}
-
-function zodTypeName(s: z.ZodTypeAny): string {
-  if (s instanceof z.ZodString) return "string";
-  if (s instanceof z.ZodNumber) return "number";
-  if (s instanceof z.ZodBoolean) return "boolean";
-  if (s instanceof z.ZodEnum) return "string";
-  if (s instanceof z.ZodOptional) return zodTypeName(s.unwrap());
-  if (s instanceof z.ZodDefault) return zodTypeName(s.removeDefault());
-  return "string";
-}
-
-// ============================================================
 // Bootstrap
 // ============================================================
 async function main(): Promise<void> {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   process.stderr.write(
-    `[korea-finance-mcp] server v0.2.0 running — ${TOOLS.length} tool(s) registered\n`,
+    `[korea-finance-mcp] server v${SERVER_VERSION} running — ${TOOLS.length} tool(s) registered\n`,
   );
 }
 

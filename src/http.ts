@@ -27,7 +27,10 @@ import { config } from "dotenv";
 import rateLimit from "express-rate-limit"; // WO-086 Phase 2: DoS 방어
 
 import { serializeForMcp } from "./lib/response.js";
-import { withMetrics } from "./lib/operational-metrics.js";
+import { extractKeywords, parseClientType, requestedToolName } from "./lib/metrics-input.js";
+import { recordToolCall, withMetrics } from "./lib/operational-metrics.js";
+import { toInputSchema } from "./lib/tool-schema.js";
+import { SERVER_VERSION } from "./lib/version.js";
 import {
   getIndicatorTool,
   executeGetIndicator,
@@ -138,6 +141,29 @@ import {
   executeGetTradeUnitPrice,
   GetTradeUnitPriceInputSchema,
 } from "./tools/get_trade_unit_price.js";
+// 요청 #2·#5 (v1.6): DART 주요계정 배치/다중 — 매출 나우캐스트
+import {
+  dartSingleAccountTool,
+  executeDartSingleAccount,
+  DartSingleAccountInputSchema,
+} from "./tools/dart_single_account.js";
+import {
+  dartMultiAccountTool,
+  executeDartMultiAccount,
+  DartMultiAccountInputSchema,
+} from "./tools/dart_multi_account.js";
+// 요청 #1 (v1.7): 관세청 시군구별 품목별 수출입 — 밀양 kill-switch 통과
+import {
+  getTradeBySigunguTool,
+  executeGetTradeBySigungu,
+  GetTradeBySigunguInputSchema,
+} from "./tools/get_trade_by_sigungu.js";
+// v1.10: KRX ETF 시세 (25번째) — get_stock_price는 ETF 미포함(별도 데이터셋) 갭 해소
+import {
+  getEtfPriceTool,
+  executeGetEtfPrice,
+  GetEtfPriceInputSchema,
+} from "./tools/get_etf_price.js";
 
 // ============================================================
 // 환경변수 로드
@@ -356,6 +382,45 @@ const TOOLS: ToolDefinition[] = [
     execute: async (input) =>
       executeGetTradeUnitPrice(GetTradeUnitPriceInputSchema.parse(input)),
   },
+  // 요청 #2·#5 — DART 주요계정 배치/다중 (매출 나우캐스트). 21 → 23 도구.
+  {
+    name: dartSingleAccountTool.name,
+    title: dartSingleAccountTool.title,
+    description: dartSingleAccountTool.description,
+    inputSchema: dartSingleAccountTool.inputSchema,
+    annotations: dartSingleAccountTool.annotations,
+    execute: async (input) =>
+      executeDartSingleAccount(DartSingleAccountInputSchema.parse(input)),
+  },
+  {
+    name: dartMultiAccountTool.name,
+    title: dartMultiAccountTool.title,
+    description: dartMultiAccountTool.description,
+    inputSchema: dartMultiAccountTool.inputSchema,
+    annotations: dartMultiAccountTool.annotations,
+    execute: async (input) =>
+      executeDartMultiAccount(DartMultiAccountInputSchema.parse(input)),
+  },
+  // 요청 #1 — 시군구별 품목별 수출 (밀양 kill-switch). 23 → 24 도구.
+  {
+    name: getTradeBySigunguTool.name,
+    title: getTradeBySigunguTool.title,
+    description: getTradeBySigunguTool.description,
+    inputSchema: getTradeBySigunguTool.inputSchema,
+    annotations: getTradeBySigunguTool.annotations,
+    execute: async (input) =>
+      executeGetTradeBySigungu(GetTradeBySigunguInputSchema.parse(input)),
+  },
+  // v1.10 — ETF 시세 (GetSecuritiesProductInfoService, get_stock_price와 별개 데이터셋). 24 → 25 도구.
+  {
+    name: getEtfPriceTool.name,
+    title: getEtfPriceTool.title,
+    description: getEtfPriceTool.description,
+    inputSchema: getEtfPriceTool.inputSchema,
+    annotations: getEtfPriceTool.annotations,
+    execute: async (input) =>
+      executeGetEtfPrice(GetEtfPriceInputSchema.parse(input)),
+  },
 ];
 
 // ============================================================
@@ -363,7 +428,7 @@ const TOOLS: ToolDefinition[] = [
 // ============================================================
 function buildServer(): Server {
   const server = new Server(
-    { name: "korea-finance-mcp", version: "1.5.0" }, // v1.5 — 관세청 수출입실적 get_trade_by_hs(20) + get_trade_unit_price(21)
+    { name: "korea-finance-mcp", version: SERVER_VERSION },
     { capabilities: { tools: {} } },
   );
 
@@ -372,7 +437,7 @@ function buildServer(): Server {
       name: t.name,
       ...(t.title && { title: t.title }),
       description: t.description,
-      inputSchema: zodToJsonSchema(t.inputSchema),
+      inputSchema: toInputSchema(t.inputSchema),
       ...(t.annotations && { annotations: t.annotations }),
     })),
   }));
@@ -414,110 +479,6 @@ function buildServer(): Server {
 // ============================================================
 const sessionClientType: Record<string, string> = {};
 
-function parseClientType(ua: string | undefined): string {
-  if (!ua) return "unknown";
-  const s = ua.toLowerCase();
-  if (s.includes("claude") || s.includes("cowork")) return "claude";
-  if (s.includes("cursor")) return "cursor";
-  if (s.includes("node")) return "node";
-  if (s.includes("python")) return "python";
-  return ua.slice(0, 40);
-}
-
-// ============================================================
-// 운영 메트릭 키워드 추출 — 공개정보만 (지역·매물·종목·지표). 사용자 식별 정보 0.
-// 규약: [[korea-finance-mcp/realestate-demand-collection-design]] §2
-// ============================================================
-function extractKeywords(name: string, input: unknown): string[] {
-  const i = (input ?? {}) as Record<string, unknown>;
-  const s = (v: unknown): string | null =>
-    v === undefined || v === null || v === "" ? null : String(v);
-  let keys: (string | null)[];
-  switch (name) {
-    // 부동산 (설계서 §2 규약)
-    case "get_realestate_price":
-      keys = [s(i.region_code), s(i.property_type) ?? "apt"];
-      break;
-    case "track_apartment_trend":
-      keys = [s(i.region_code), s(i.apt_name), s(i.property_type) ?? "apt", s(i.area)];
-      break;
-    case "get_housing_index":
-    case "get_jeonse_ratio":
-      keys = [s(i.region)];
-      break;
-    case "correlate_macro_realestate":
-      keys = [s(i.region), s(i.macro_code)];
-      break;
-    // 거시
-    case "get_indicator":
-    case "get_timeseries":
-      keys = [s(i.indicator_code)];
-      break;
-    case "search_indicator":
-      keys = [s(i.query)];
-      break;
-    case "get_trade_by_hs":
-    case "get_trade_unit_price":
-      keys = [s(i.hs), s(i.country)];
-      break;
-    case "compare_indicators":
-      keys = Array.isArray(i.indicator_codes)
-        ? (i.indicator_codes as unknown[]).map((x) => String(x))
-        : [];
-      break;
-    // 주식·공시
-    case "get_stock_price":
-    case "correlate_macro_stock":
-      keys = [s(i.ticker)];
-      break;
-    case "correlate_stock_realestate":
-      keys = [s(i.ticker), s(i.region)];
-      break;
-    case "search_company":
-      keys = [s(i.query) ?? s(i.name)];
-      break;
-    case "get_disclosure":
-    case "get_financials":
-    case "get_major_holdings":
-    case "get_executive_holdings":
-      keys = [s(i.corp_code) ?? s(i.corp_name) ?? s(i.company)];
-      break;
-    default:
-      keys = [];
-  }
-  return keys.filter((k): k is string => Boolean(k));
-}
-
-// ============================================================
-// Zod → JSON Schema (src/index.ts와 동일)
-// ============================================================
-function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
-  if (schema instanceof z.ZodObject) {
-    const shape = schema.shape as Record<string, z.ZodTypeAny>;
-    const properties: Record<string, unknown> = {};
-    const required: string[] = [];
-    for (const [key, value] of Object.entries(shape)) {
-      properties[key] = {
-        type: zodTypeName(value),
-        description: value.description ?? "",
-      };
-      if (!value.isOptional()) required.push(key);
-    }
-    return { type: "object", properties, required };
-  }
-  return { type: "object" };
-}
-
-function zodTypeName(s: z.ZodTypeAny): string {
-  if (s instanceof z.ZodString) return "string";
-  if (s instanceof z.ZodNumber) return "number";
-  if (s instanceof z.ZodBoolean) return "boolean";
-  if (s instanceof z.ZodEnum) return "string";
-  if (s instanceof z.ZodOptional) return zodTypeName(s.unwrap());
-  if (s instanceof z.ZodDefault) return zodTypeName(s.removeDefault());
-  return "string";
-}
-
 // ============================================================
 // Express 핸들러 시그니처 (외부 @types/express 없이 빌드 통과용 최소 타입)
 // ============================================================
@@ -554,7 +515,7 @@ async function main(): Promise<void> {
     res.status(200).json({
       status: "ok",
       service: "korea-finance-mcp",
-      version: "1.5.0", // v1.5 동기화
+      version: SERVER_VERSION,
       tools: TOOLS.length,
       timestamp: new Date().toISOString(),
     });
@@ -588,7 +549,7 @@ async function main(): Promise<void> {
     const timer = setTimeout(() => {
       const t = transports[sid];
       if (t) {
-        process.stderr.write(`[http] session ${sid} timeout (30 min) — auto-cleanup\n`);
+        process.stderr.write("[http] session idle 30 min — auto-cleanup\n");
         t.close().catch(() => {});
         delete transports[sid];
         sessionTimers.delete(sid);
@@ -598,17 +559,33 @@ async function main(): Promise<void> {
   };
 
   // WO-086 Phase 2: Rate limit — /mcp만 (헬스체크 제외)
-  //   기본 30 req/분/IP (정상 사용자 평균 ~5-10/분 보호 + DoS 방어)
+  //   Claude 등 호스팅 클라이언트는 여러 사용자가 같은 출구 IP를 공유하고, 대화 1건이 연결·목록·호출로
+  //   4~5회를 쓴다. 분당 30회는 정상 사용자도 막았다 → 기본 120회. (RATE_LIMIT_PER_MIN으로 조정)
   //   429 응답은 JSON-RPC 표준 에러 형식 사용
+  const rateLimitPerMin = Number(process.env.RATE_LIMIT_PER_MIN ?? 120);
   const mcpLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: Number(process.env.RATE_LIMIT_PER_MIN ?? 30),
+    max: rateLimitPerMin,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
       jsonrpc: "2.0",
-      error: { code: -32029, message: "Rate limit exceeded — 30 req/min/IP. Please retry shortly." },
+      error: { code: -32029, message: `Rate limit exceeded — ${rateLimitPerMin} req/min/IP. Please retry shortly.` },
       id: null,
+    },
+    handler: (req, res, _next, options) => {
+      // IP당 1분 창에서 첫 차단만 기록 — 차단된 요청마다 저장하면 공격이 DB 쓰기로 증폭된다
+      const used = (req as { rateLimit?: { used: number } }).rateLimit?.used;
+      if (used === rateLimitPerMin + 1) {
+        void recordToolCall({
+          tool_name: requestedToolName(req.body, TOOLS.map((t) => t.name)),
+          input_keywords: [],
+          result_code: "RATE_LIMITED",
+          response_time_ms: 0,
+          client_type: parseClientType(req.headers["user-agent"]),
+        });
+      }
+      res.status(options.statusCode).json(options.message);
     },
     // /healthz는 적용 안 됨 (별도 라우트)
   });
@@ -759,9 +736,26 @@ async function main(): Promise<void> {
     }
   });
 
+  // 본문 해석 실패(깨진 JSON·크기 초과) — Express 기본 처리기는 요청 본문을 로그에 그대로 남기므로 직접 처리
+  app.use(
+    (err: { status?: number; type?: string }, _req: ExpressRequest, res: ExpressResponse, next: (e: unknown) => void) => {
+      if (res.headersSent) return next(err);
+      const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+      process.stderr.write(`[http] 요청 거부: ${status} ${err.type ?? "unknown"}\n`);
+      res.status(status).json({
+        jsonrpc: "2.0",
+        error:
+          status === 500
+            ? { code: -32603, message: "Internal server error" }
+            : { code: -32700, message: status === 413 ? "Request too large" : "Parse error" },
+        id: null,
+      });
+    },
+  );
+
   app.listen(PORT, HOST, () => {
     process.stderr.write(
-      `[korea-finance-mcp:http] v0.2.0 listening on http://${HOST}:${PORT} — ${TOOLS.length} tool(s)\n`,
+      `[korea-finance-mcp:http] v${SERVER_VERSION} listening on http://${HOST}:${PORT} — ${TOOLS.length} tool(s)\n`,
     );
   });
 }

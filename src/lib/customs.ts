@@ -22,6 +22,8 @@
  * @see CONTRIBUTING.md §환각 방지 5규칙
  */
 
+import { BoundedCache } from "./bounded-cache.js";
+
 // ============================================================
 // 상수
 // ============================================================
@@ -164,17 +166,12 @@ export function buildCustomsUrl(
 // ============================================================
 // fetch (타임아웃)
 // ============================================================
-async function fetchOnceWithTimeout(url: string): Promise<Response> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), CUSTOMS_FETCH_TIMEOUT_MS);
-  try {
-    return await fetch(url, {
-      signal: ctrl.signal,
-      headers: { "User-Agent": "korea-finance-mcp/customs" },
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+/** 제한 시간은 본문을 다 받을 때까지 적용된다. */
+function fetchOnceWithTimeout(url: string): Promise<Response> {
+  return fetch(url, {
+    signal: AbortSignal.timeout(CUSTOMS_FETCH_TIMEOUT_MS),
+    headers: { "User-Agent": "korea-finance-mcp/customs" },
+  });
 }
 
 // ============================================================
@@ -199,7 +196,20 @@ function parseItems(xml: string): Record<string, string>[] {
 // ============================================================
 // 캐시
 // ============================================================
-const CUSTOMS_CACHE = new Map<string, { ts: number; data: CustomsTradeRow[] }>();
+/**
+ * HTTP 200 본문의 결과코드 판정. 정상 코드(00)가 확인되지 않으면 모두 오류로 알린다 —
+ * 인증키 오류(returnReasonCode)나 점검 안내 페이지가 "실적 없음"으로 보이지 않게.
+ */
+function assertCustomsOk(body: string, label: string): void {
+  const code = body.match(/<(?:resultCode|returnReasonCode)>([^<]*)</)?.[1]?.trim();
+  if (code === "22" || /LIMITED_NUMBER_OF_SERVICE_REQUESTS/i.test(body)) throw new CustomsLimitError();
+  if (!code) throw new Error(`[${label}] 응답 형식이 예상과 다름 (결과코드 없음)`);
+  if (/^0+$/.test(code)) return;
+  const reason = body.match(/<(?:returnAuthMsg|resultMsg)>([^<]*)</)?.[1]?.trim() ?? "";
+  throw new Error(`[${label}] resultCode=${code} ${reason}`.trim());
+}
+
+const CUSTOMS_CACHE = new BoundedCache<CustomsTradeRow[]>();
 
 // ============================================================
 // 핵심: 단일 (hs, ym[, country]) 호출 → 파싱 → CustomsTradeRow[]
@@ -250,16 +260,7 @@ export async function fetchCustomsTrade(opts: FetchCustomsOptions): Promise<Cust
   }
   if (lastErr) throw lastErr;
 
-  // resultCode 판정 (검증된 python 로직 포팅)
-  const rcMatch = body.match(/<resultCode>([^<]*)<\/resultCode>/);
-  const code = rcMatch?.[1]?.trim() ?? "00";
-  if (code === "22" || /LIMITED_NUMBER_OF_SERVICE_REQUESTS/i.test(body)) {
-    throw new CustomsLimitError();
-  }
-  if (code !== "00" && code !== "0") {
-    const msgMatch = body.match(/<resultMsg>([^<]*)<\/resultMsg>/);
-    throw new Error(`[customs] resultCode=${code} ${msgMatch?.[1]?.trim() ?? ""}`.trim());
-  }
+  assertCustomsOk(body, "customs");
 
   const rows: CustomsTradeRow[] = [];
   for (const d of parseItems(body)) {
@@ -296,6 +297,165 @@ export function _mockCustomsRow(overrides: Partial<CustomsTradeRow> = {}): Custo
     imp_dlr: 200_000,
     imp_wgt: 100,
     is_total: false,
+    ...overrides,
+  };
+}
+
+// ============================================================
+// 시군구별 품목별 수출입실적 (요청 #1) — data.go.kr 1220000 sigunguperprlstperacrs
+//   ★ 시도(sidoCd) 지정 → 그 안 시군구(sggNm)별 분해. HsSgn은 6단위. 중량 없음(금액·건수만).
+//   ★ 단위: expUsdAmt는 '천USD' 추정(밀양 190230 2025.05=32,451 ≈ $32.45M). get_trade_by_hs(전국 raw USD)와 교차검증 권장.
+//   지역 귀속: 수출=제조장소 우편번호 기준 → 밀양공장 생산분이 밀양시로 잡힘(kill-switch 검증됨).
+// ============================================================
+export const SIGUNGU_ENDPOINT =
+  "https://apis.data.go.kr/1220000/sigunguperprlstperacrs/getSigunguPerPrlstPerAcrs";
+export const SIGUNGU_SOURCE_URL = "https://www.data.go.kr/data/15134343/openapi.do";
+
+/** 전남광주통합특별시(12) 출범 월. 관세청 공지: 이 달부터 새 코드, 이전 달은 옛 코드(광주 29·전남 46)로 조회. */
+const JEONNAM_GWANGJU_FROM_YM = "202607";
+
+/** 행정표준 시도코드(2자리) → 명칭. */
+export const KNOWN_SIDO: Record<string, string> = {
+  "11": "서울특별시", "12": "전남광주통합특별시", "26": "부산광역시", "27": "대구광역시", "28": "인천광역시",
+  "29": "광주광역시", "30": "대전광역시", "31": "울산광역시", "36": "세종특별자치시", "41": "경기도",
+  "43": "충청북도", "44": "충청남도", "46": "전라남도", "47": "경상북도", "48": "경상남도",
+  "50": "제주특별자치도", "51": "강원특별자치도", "52": "전북특별자치도",
+};
+const SIDO_NAME_TO_CODE: Record<string, string> = {
+  "전남광주": "12", "광주전남": "12",
+  "서울": "11", "부산": "26", "대구": "27", "인천": "28", "광주": "29", "대전": "30", "울산": "31",
+  "세종": "36", "경기": "41", "강원": "51", "충북": "43", "충남": "44", "전북": "52", "전남": "46",
+  "경북": "47", "경남": "48", "제주": "50", "전라북도": "52",
+};
+/** 폐지된 시도코드 → 현재 코드. 관세청은 옛 코드에 "존재하지 않는 시도코드" 오류를 준다 (2026-12-27 실측). */
+const RETIRED_SIDO: Record<string, string> = { "42": "51", "45": "52" };
+
+/** 시도 입력(2자리 코드 또는 이름) → 코드. */
+export function resolveSidoCode(sido: string): string {
+  const s = sido.replace(/\s+/g, "");
+  if (/^\d{2}$/.test(s)) {
+    const code = RETIRED_SIDO[s] ?? s;
+    if (!KNOWN_SIDO[code]) throw new Error(`[sigungu] 알 수 없는 시도코드 "${s}" (예: 48=경남)`);
+    return code;
+  }
+  if (SIDO_NAME_TO_CODE[s]) return SIDO_NAME_TO_CODE[s];        // 약칭(경남·서울)
+  for (const [code, name] of Object.entries(KNOWN_SIDO)) {      // 정식명(경상남도)
+    if (name === s) return code;
+  }
+  for (const [abbr, code] of Object.entries(SIDO_NAME_TO_CODE)) { // 약칭 접두(경남도 등)
+    if (s.startsWith(abbr)) return code;
+  }
+  throw new Error(`[sigungu] 시도 인식 불가: "${sido}". 2자리 코드(예: 48) 또는 이름(예: 경남/경상남도) 사용.`);
+}
+
+/**
+ * 그 달에 실제로 조회할 시도코드와, 응답에서 남길 시군구 조건.
+ * 광주·전남은 2026-07부터 한 시도(12)로 합쳐졌으므로 옛 광주(자치구)와 옛 전남(시·군)을 이름 끝 글자로 나눈다.
+ */
+export function sidoQueryFor(sidoCode: string, ym: string): { code: string; keep: (sggNm: string) => boolean } {
+  const all = (): boolean => true;
+  if (ym >= JEONNAM_GWANGJU_FROM_YM) {
+    if (sidoCode === "29") return { code: "12", keep: (nm) => nm.trim().endsWith("구") };
+    if (sidoCode === "46") return { code: "12", keep: (nm) => !nm.trim().endsWith("구") };
+  } else if (sidoCode === "12") {
+    throw new Error(
+      `[sigungu] 전남광주통합특별시는 2026년 7월부터 조회할 수 있습니다. ${ym}은(는) 광주 또는 전남으로 나누어 조회하세요.`,
+    );
+  }
+  return { code: sidoCode, keep: all };
+}
+
+/**
+ * 시군구 이름 필터. 시도 이름은 빼고 비교한다 —
+ * "전남광주통합특별시 여수시"가 "광주" 검색에 걸리지 않게. 시도까지 적은 입력("경상남도 밀양")은 전체 이름과 비교한다.
+ */
+export function matchesSigungu(sggNm: string, filter: string): boolean {
+  const f = filter.trim();
+  const local = sggNm.trim().replace(/^\S+\s+/, "");
+  return local.includes(f) || (/\s/.test(f) && sggNm.includes(f));
+}
+
+export interface SigunguTradeRow {
+  sgg_nm: string;         // 시군구명 (예: "경상남도 밀양시")
+  hs_code: string;        // 6자리
+  product_nm: string;     // korePrlstNm (한글 품목명)
+  period: string;         // priodTitle (예: "2025.05")
+  exp_usd_thousand: number; // expUsdAmt (★천USD 추정)
+  imp_usd_thousand: number;
+  exp_cnt: number;
+  imp_cnt: number;
+  trade_balance_thousand: number; // cmtrBlncAmt
+}
+
+/** 단일 (sido, hs6, ym) 호출 → 시군구별 행. customs 내부 헬퍼(parseItems/parseNum/fetchOnceWithTimeout) 재사용. */
+export async function fetchSigunguTrade(opts: {
+  sido_code: string;
+  hs6: string;
+  ym: string;
+  api_key?: string;
+}): Promise<SigunguTradeRow[]> {
+  validateYm(opts.ym);
+  const apiKey = opts.api_key ?? process.env.DATA_GO_KR_API_KEY ?? "";
+  if (!apiKey) {
+    throw new Error("[sigungu] DATA_GO_KR_API_KEY 미설정 (★Decoding 키).");
+  }
+  const params = new URLSearchParams({
+    serviceKey: apiKey,
+    strtYymm: opts.ym,
+    endYymm: opts.ym,
+    HsSgn: opts.hs6,
+    sidoCd: opts.sido_code,
+    numOfRows: String(CUSTOMS_NUM_OF_ROWS),
+    pageNo: "1",
+  });
+  const url = `${SIGUNGU_ENDPOINT}?${params.toString()}`;
+
+  let body = "";
+  for (let attempt = 0; attempt <= CUSTOMS_MAX_RETRIES; attempt++) {
+    try {
+      const res = await fetchOnceWithTimeout(url);
+      if (res.status >= 500) throw new Error(`[sigungu] HTTP ${res.status}`);
+      if (!res.ok) throw new Error(`[sigungu] HTTP ${res.status} (재시도 불가)`);
+      body = await res.text();
+      break;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/재시도 불가/.test(msg)) throw err;
+      if (attempt === CUSTOMS_MAX_RETRIES) throw err;
+      await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+    }
+  }
+
+  assertCustomsOk(body, "sigungu");
+
+  const rows: SigunguTradeRow[] = [];
+  for (const d of parseItems(body)) {
+    rows.push({
+      sgg_nm: d.sggNm ?? "",
+      hs_code: d.hsSgn || opts.hs6,
+      product_nm: d.korePrlstNm ?? "",
+      period: d.priodTitle ?? opts.ym,
+      exp_usd_thousand: parseNum(d.expUsdAmt),
+      imp_usd_thousand: parseNum(d.impUsdAmt),
+      exp_cnt: parseNum(d.expCnt),
+      imp_cnt: parseNum(d.impCnt),
+      trade_balance_thousand: parseNum(d.cmtrBlncAmt),
+    });
+  }
+  return rows;
+}
+
+export function _mockSigunguRow(overrides: Partial<SigunguTradeRow> = {}): SigunguTradeRow {
+  return {
+    sgg_nm: "경상남도 밀양시",
+    hs_code: "190230",
+    product_nm: "그 밖의 파스타",
+    period: "2025.05",
+    exp_usd_thousand: 32451,
+    imp_usd_thousand: 112,
+    exp_cnt: 439,
+    imp_cnt: 5,
+    trade_balance_thousand: 32446,
     ...overrides,
   };
 }

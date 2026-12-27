@@ -73,6 +73,8 @@ export interface EcosIndicatorPoint {
   indicator_code: string;
   /** 한글 통계명 (예: "한국은행 기준금리"). */
   indicator_name: string;
+  /** 세부 항목명 (ECOS ITEM_NAME1, 예: "원/미국달러(매매기준율)"). 항목 없는 통계는 생략. */
+  item_name?: string;
   /** 기간 표기 (예: "2026-05" 또는 "20260525"). */
   period: string;
   /** 실제 값 (단위 별도). */

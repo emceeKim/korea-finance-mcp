@@ -7,9 +7,10 @@
  */
 
 import { z } from "zod";
+import { BoundedCache } from "./bounded-cache.js";
 
 // KNOWN_REGIONS — 정적 사전 (법정동코드 5자리, 행정안전부 공식 표준)
-// v1.2 (WO-118): 전국 17개 광역 + 226개 시군구 등록. 정부 RTMS 공개 수준과 동일.
+// v1.2 (WO-118): 전국 시군구 등록 (2026-07-01 개편 반영). 정부 RTMS 공개 수준과 동일.
 //                미등록 코드는 형식 검증만 통과 → RTMS API 자체 검증에 위임 (안전망).
 export const KNOWN_REGIONS: Record<string, {
   code: string;
@@ -43,6 +44,35 @@ export const KNOWN_REGIONS: Record<string, {
   "11710": { code: "11710", name_ko: "서울특별시 송파구", name_short: "송파구" },
   "11740": { code: "11740", name_ko: "서울특별시 강동구", name_short: "강동구" },
 
+  // ===== 전남광주통합특별시 (12) — 5시 + 5구 + 17군 (2026-07-01 광주 29·전남 46 통합) =====
+  "12110": { code: "12110", name_ko: "전남광주통합특별시 목포시", name_short: "목포시" },
+  "12130": { code: "12130", name_ko: "전남광주통합특별시 여수시", name_short: "여수시" },
+  "12150": { code: "12150", name_ko: "전남광주통합특별시 순천시", name_short: "순천시" },
+  "12170": { code: "12170", name_ko: "전남광주통합특별시 나주시", name_short: "나주시" },
+  "12190": { code: "12190", name_ko: "전남광주통합특별시 광양시", name_short: "광양시" },
+  "12210": { code: "12210", name_ko: "전남광주통합특별시 동구", name_short: "광주동구" },
+  "12240": { code: "12240", name_ko: "전남광주통합특별시 서구", name_short: "광주서구" },
+  "12270": { code: "12270", name_ko: "전남광주통합특별시 남구", name_short: "광주남구" },
+  "12300": { code: "12300", name_ko: "전남광주통합특별시 북구", name_short: "광주북구" },
+  "12330": { code: "12330", name_ko: "전남광주통합특별시 광산구", name_short: "광산구" },
+  "12710": { code: "12710", name_ko: "전남광주통합특별시 담양군", name_short: "담양군" },
+  "12720": { code: "12720", name_ko: "전남광주통합특별시 곡성군", name_short: "곡성군" },
+  "12730": { code: "12730", name_ko: "전남광주통합특별시 구례군", name_short: "구례군" },
+  "12740": { code: "12740", name_ko: "전남광주통합특별시 고흥군", name_short: "고흥군" },
+  "12750": { code: "12750", name_ko: "전남광주통합특별시 보성군", name_short: "보성군" },
+  "12760": { code: "12760", name_ko: "전남광주통합특별시 화순군", name_short: "화순군" },
+  "12770": { code: "12770", name_ko: "전남광주통합특별시 장흥군", name_short: "장흥군" },
+  "12780": { code: "12780", name_ko: "전남광주통합특별시 강진군", name_short: "강진군" },
+  "12790": { code: "12790", name_ko: "전남광주통합특별시 해남군", name_short: "해남군" },
+  "12800": { code: "12800", name_ko: "전남광주통합특별시 영암군", name_short: "영암군" },
+  "12810": { code: "12810", name_ko: "전남광주통합특별시 무안군", name_short: "무안군" },
+  "12820": { code: "12820", name_ko: "전남광주통합특별시 함평군", name_short: "함평군" },
+  "12830": { code: "12830", name_ko: "전남광주통합특별시 영광군", name_short: "영광군" },
+  "12840": { code: "12840", name_ko: "전남광주통합특별시 장성군", name_short: "장성군" },
+  "12850": { code: "12850", name_ko: "전남광주통합특별시 완도군", name_short: "완도군" },
+  "12860": { code: "12860", name_ko: "전남광주통합특별시 진도군", name_short: "진도군" },
+  "12870": { code: "12870", name_ko: "전남광주통합특별시 신안군", name_short: "신안군" },
+
   // ===== 부산광역시 (26) — 15구 + 1군 =====
   "26110": { code: "26110", name_ko: "부산광역시 중구", name_short: "부산중구" },
   "26140": { code: "26140", name_ko: "부산광역시 서구", name_short: "부산서구" },
@@ -72,24 +102,18 @@ export const KNOWN_REGIONS: Record<string, {
   "27710": { code: "27710", name_ko: "대구광역시 달성군", name_short: "달성군" },
   "27720": { code: "27720", name_ko: "대구광역시 군위군", name_short: "군위군" },
 
-  // ===== 인천광역시 (28) — 8구 + 2군 =====
-  "28110": { code: "28110", name_ko: "인천광역시 중구", name_short: "인천중구" },
-  "28140": { code: "28140", name_ko: "인천광역시 동구", name_short: "인천동구" },
+  // ===== 인천광역시 (28) — 9구 + 2군 (2026-07-01 개편) =====
+  "28125": { code: "28125", name_ko: "인천광역시 제물포구", name_short: "제물포구" },
+  "28155": { code: "28155", name_ko: "인천광역시 영종구", name_short: "영종구" },
   "28177": { code: "28177", name_ko: "인천광역시 미추홀구", name_short: "미추홀구" },
   "28185": { code: "28185", name_ko: "인천광역시 연수구", name_short: "연수구" },
   "28200": { code: "28200", name_ko: "인천광역시 남동구", name_short: "남동구" },
   "28237": { code: "28237", name_ko: "인천광역시 부평구", name_short: "부평구" },
   "28245": { code: "28245", name_ko: "인천광역시 계양구", name_short: "계양구" },
-  "28260": { code: "28260", name_ko: "인천광역시 서구", name_short: "인천서구" },
+  "28275": { code: "28275", name_ko: "인천광역시 서해구", name_short: "서해구" },
+  "28290": { code: "28290", name_ko: "인천광역시 검단구", name_short: "검단구" },
   "28710": { code: "28710", name_ko: "인천광역시 강화군", name_short: "강화군" },
   "28720": { code: "28720", name_ko: "인천광역시 옹진군", name_short: "옹진군" },
-
-  // ===== 광주광역시 (29) — 5구 =====
-  "29110": { code: "29110", name_ko: "광주광역시 동구", name_short: "광주동구" },
-  "29140": { code: "29140", name_ko: "광주광역시 서구", name_short: "광주서구" },
-  "29155": { code: "29155", name_ko: "광주광역시 남구", name_short: "광주남구" },
-  "29170": { code: "29170", name_ko: "광주광역시 북구", name_short: "광주북구" },
-  "29200": { code: "29200", name_ko: "광주광역시 광산구", name_short: "광산구" },
 
   // ===== 대전광역시 (30) — 5구 =====
   "30110": { code: "30110", name_ko: "대전광역시 동구", name_short: "대전동구" },
@@ -119,7 +143,9 @@ export const KNOWN_REGIONS: Record<string, {
   "41150": { code: "41150", name_ko: "경기도 의정부시", name_short: "의정부시" },
   "41171": { code: "41171", name_ko: "경기도 안양시 만안구", name_short: "안양만안" },
   "41173": { code: "41173", name_ko: "경기도 안양시 동안구", name_short: "안양동안" },
-  "41190": { code: "41190", name_ko: "경기도 부천시", name_short: "부천시" },
+  "41192": { code: "41192", name_ko: "경기도 부천시 원미구", name_short: "부천원미" },
+  "41194": { code: "41194", name_ko: "경기도 부천시 소사구", name_short: "부천소사" },
+  "41196": { code: "41196", name_ko: "경기도 부천시 오정구", name_short: "부천오정" },
   "41210": { code: "41210", name_ko: "경기도 광명시", name_short: "광명시" },
   "41220": { code: "41220", name_ko: "경기도 평택시", name_short: "평택시" },
   "41250": { code: "41250", name_ko: "경기도 동두천시", name_short: "동두천시" },
@@ -143,7 +169,10 @@ export const KNOWN_REGIONS: Record<string, {
   "41500": { code: "41500", name_ko: "경기도 이천시", name_short: "이천시" },
   "41550": { code: "41550", name_ko: "경기도 안성시", name_short: "안성시" },
   "41570": { code: "41570", name_ko: "경기도 김포시", name_short: "김포시" },
-  "41590": { code: "41590", name_ko: "경기도 화성시", name_short: "화성시" },
+  "41591": { code: "41591", name_ko: "경기도 화성시 만세구", name_short: "화성만세" },
+  "41593": { code: "41593", name_ko: "경기도 화성시 효행구", name_short: "화성효행" },
+  "41595": { code: "41595", name_ko: "경기도 화성시 병점구", name_short: "화성병점" },
+  "41597": { code: "41597", name_ko: "경기도 화성시 동탄구", name_short: "화성동탄" },
   "41610": { code: "41610", name_ko: "경기도 광주시", name_short: "광주시(경기)" },
   "41630": { code: "41630", name_ko: "경기도 양주시", name_short: "양주시" },
   "41650": { code: "41650", name_ko: "경기도 포천시", name_short: "포천시" },
@@ -223,30 +252,6 @@ export const KNOWN_REGIONS: Record<string, {
   "52790": { code: "52790", name_ko: "전북특별자치도 고창군", name_short: "고창군" },
   "52800": { code: "52800", name_ko: "전북특별자치도 부안군", name_short: "부안군" },
 
-  // ===== 전라남도 (46) — 5시 + 17군 =====
-  "46110": { code: "46110", name_ko: "전라남도 목포시", name_short: "목포시" },
-  "46130": { code: "46130", name_ko: "전라남도 여수시", name_short: "여수시" },
-  "46150": { code: "46150", name_ko: "전라남도 순천시", name_short: "순천시" },
-  "46170": { code: "46170", name_ko: "전라남도 나주시", name_short: "나주시" },
-  "46230": { code: "46230", name_ko: "전라남도 광양시", name_short: "광양시" },
-  "46710": { code: "46710", name_ko: "전라남도 담양군", name_short: "담양군" },
-  "46720": { code: "46720", name_ko: "전라남도 곡성군", name_short: "곡성군" },
-  "46730": { code: "46730", name_ko: "전라남도 구례군", name_short: "구례군" },
-  "46770": { code: "46770", name_ko: "전라남도 고흥군", name_short: "고흥군" },
-  "46780": { code: "46780", name_ko: "전라남도 보성군", name_short: "보성군" },
-  "46790": { code: "46790", name_ko: "전라남도 화순군", name_short: "화순군" },
-  "46800": { code: "46800", name_ko: "전라남도 장흥군", name_short: "장흥군" },
-  "46810": { code: "46810", name_ko: "전라남도 강진군", name_short: "강진군" },
-  "46820": { code: "46820", name_ko: "전라남도 해남군", name_short: "해남군" },
-  "46830": { code: "46830", name_ko: "전라남도 영암군", name_short: "영암군" },
-  "46840": { code: "46840", name_ko: "전라남도 무안군", name_short: "무안군" },
-  "46860": { code: "46860", name_ko: "전라남도 함평군", name_short: "함평군" },
-  "46870": { code: "46870", name_ko: "전라남도 영광군", name_short: "영광군" },
-  "46880": { code: "46880", name_ko: "전라남도 장성군", name_short: "장성군" },
-  "46890": { code: "46890", name_ko: "전라남도 완도군", name_short: "완도군" },
-  "46900": { code: "46900", name_ko: "전라남도 진도군", name_short: "진도군" },
-  "46910": { code: "46910", name_ko: "전라남도 신안군", name_short: "신안군" },
-
   // ===== 경상북도 (47) — 10시 + 12군 =====
   "47111": { code: "47111", name_ko: "경상북도 포항시 남구", name_short: "포항남구" },
   "47113": { code: "47113", name_ko: "경상북도 포항시 북구", name_short: "포항북구" },
@@ -300,6 +305,46 @@ export const KNOWN_REGIONS: Record<string, {
   "50110": { code: "50110", name_ko: "제주특별자치도 제주시", name_short: "제주시" },
   "50130": { code: "50130", name_ko: "제주특별자치도 서귀포시", name_short: "서귀포시" },
 };
+
+/**
+ * 행정구역 개편으로 번호만 바뀐 시군구 (옛 코드 → 현재 코드).
+ * RTMS는 옛 코드에 오류 없이 *0건*을 돌려주고, 과거 거래도 모두 현재 코드로만 준다 (2026-12-27 실측).
+ */
+const RENUMBERED_REGIONS: Readonly<Record<string, string>> = {
+  "46110": "12110", "46130": "12130", "46150": "12150", "46170": "12170", "46230": "12190",
+  "29110": "12210", "29140": "12240", "29155": "12270", "29170": "12300", "29200": "12330",
+  "46710": "12710", "46720": "12720", "46730": "12730", "46770": "12740", "46780": "12750",
+  "46790": "12760", "46800": "12770", "46810": "12780", "46820": "12790", "46830": "12800",
+  "46840": "12810", "46860": "12820", "46870": "12830", "46880": "12840", "46890": "12850",
+  "46900": "12860", "46910": "12870",
+  "47720": "27720", // 군위군 (경북 → 대구)
+};
+/** 특별자치도 출범으로 앞 두 자리만 바뀐 시도 (강원 42→51, 전북 45→52). 뒤 세 자리는 같다. */
+const RENUMBERED_SIDO: Readonly<Record<string, string>> = { "42": "51", "45": "52" };
+
+/** 여러 구로 나뉘어 폐지된 시군구 — 하나로 대응되지 않으므로 바꾸지 않고 안내만 한다. */
+const SPLIT_REGIONS: Readonly<Record<string, readonly string[]>> = {
+  "28110": ["28125", "28155"], // 인천 중구 → 제물포구·영종구
+  "28140": ["28125"], // 인천 동구 → 제물포구 (옛 중구 일부와 합쳐짐)
+  "28260": ["28275", "28290"], // 인천 서구 → 서해구·검단구
+  "41190": ["41192", "41194", "41196"], // 부천시 → 3개 구
+  "41590": ["41591", "41593", "41595", "41597"], // 화성시 → 4개 구
+};
+
+/** 입력 코드를 RTMS가 현재 쓰는 코드로 바꾼다. 바뀌었거나 폐지된 코드면 note에 이유를 담는다. */
+export function resolveRegionCode(code: string): { code: string; note?: string } {
+  const label = (c: string): string => `${c}(${KNOWN_REGIONS[c]?.name_ko ?? "?"})`;
+  const newSido = RENUMBERED_SIDO[code.slice(0, 2)];
+  const current = RENUMBERED_REGIONS[code] ?? (newSido && newSido + code.slice(2));
+  if (current && current in KNOWN_REGIONS) {
+    return { code: current, note: `지역 코드 ${code}은(는) 행정구역 개편으로 ${label(current)}로 바뀌어 새 코드로 조회했습니다.` };
+  }
+  const parts = SPLIT_REGIONS[code];
+  if (parts) {
+    return { code, note: `지역 코드 ${code}은(는) 행정구역 개편으로 폐지되었습니다. 다음 코드로 다시 조회하세요: ${parts.map(label).join(", ")}` };
+  }
+  return { code };
+}
 
 /**
  * 법정동 코드 5자리 형식 검증.
@@ -393,7 +438,7 @@ export function sanitizeTrade(raw: Record<string, unknown>, regionCode: string):
   };
 }
 
-const RTMS_CACHE = new Map<string, { ts: number; data: RealEstateTrade[] }>();
+const RTMS_CACHE = new BoundedCache<RealEstateTrade[]>();
 const CACHE_TTL_MS = 60 * 60 * 1000;
 
 export interface FetchRtmsOptions {
@@ -401,6 +446,20 @@ export interface FetchRtmsOptions {
   region_code: string;
   year_month: string;
   api_key?: string;
+  /** 이 시각(ms)이 지나면 다음 쪽을 새로 요청하지 않고 RtmsDeadlineError를 던진다. */
+  deadline_at?: number;
+}
+
+/** 여러 지역·달을 순서대로 조회할 때의 전체 시한. fly 프록시(60초)가 끊기 전에 수집분을 돌려주기 위함. */
+export const RTMS_TOTAL_DEADLINE_MS = 40_000;
+/** 한 지역·한 달의 최대 쪽수. 상류가 쪽 번호를 무시해도 끝없이 요청하지 않는다. */
+export const RTMS_MAX_PAGES = 10;
+
+/** 시한 안에 한 지역·한 달을 다 받지 못함. 받은 일부를 전체처럼 쓰지 않도록 오류로 구분한다. */
+export class RtmsDeadlineError extends Error {
+  constructor() {
+    super("[realestate] 실행 시간 제한으로 조회를 마치지 못함");
+  }
 }
 
 // WO-123: RTMS 단건 호출 견고화 — 타임아웃 + 5xx·네트워크 1회 재시도 + 100건 캡 해제
@@ -410,13 +469,18 @@ export interface FetchRtmsOptions {
 export const RTMS_FETCH_TIMEOUT_MS = 8000;
 export const RTMS_NUM_OF_ROWS = 1000;
 
-async function fetchOnceWithTimeout(url: string): Promise<Response> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), RTMS_FETCH_TIMEOUT_MS);
+/** 제한 시간은 본문을 다 받을 때까지 적용한다 (상류가 본문 도중에 멈추면 요청이 끝나지 않던 문제). */
+async function requestOnce(url: string): Promise<{ status: number; text: string }> {
   try {
-    return await fetch(url, { signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
+    const res = await fetch(url, { signal: AbortSignal.timeout(RTMS_FETCH_TIMEOUT_MS) });
+    return { status: res.status, text: await res.text() };
+  } catch (err) {
+    const timedOut = err instanceof Error && err.name === "TimeoutError";
+    throw new Error(
+      timedOut
+        ? `[realestate] RTMS 응답 시간 초과 (${RTMS_FETCH_TIMEOUT_MS / 1000}초)`
+        : "[realestate] RTMS 연결 실패 (fetch failed)",
+    );
   }
 }
 
@@ -435,27 +499,52 @@ export async function fetchRtmsTrades(opts: FetchRtmsOptions): Promise<RealEstat
     throw new Error("[realestate] DATA_GO_KR_API_KEY 미설정");
   }
 
+  const trades: RealEstateTrade[] = [];
+  for (let page = 1; ; page++) {
+    if (page > 1 && opts.deadline_at !== undefined && Date.now() > opts.deadline_at) throw new RtmsDeadlineError();
+    const text = await requestPage(opts, apiKey, page);
+    const items = parseItems(text);
+    trades.push(...items.map((raw) => sanitizeTrade(raw, opts.region_code)));
+    // 화성 동탄구처럼 월 1,000건이 넘는 곳이 있다. 가득 찬 쪽이면 다음 쪽을 이어서 받는다
+    const total = Number(text.match(/<totalCount>\s*(\d+)\s*</)?.[1] ?? Infinity);
+    if (items.length < RTMS_NUM_OF_ROWS || trades.length >= total) break;
+    if (page >= RTMS_MAX_PAGES) {
+      throw new Error(`[realestate] RTMS 응답이 ${RTMS_MAX_PAGES}쪽을 넘어 중단 (${trades.length}건 수신)`);
+    }
+  }
+
+  RTMS_CACHE.set(cacheKey, { ts: Date.now(), data: trades });
+  return trades;
+}
+
+async function requestPage(opts: FetchRtmsOptions, apiKey: string, page: number): Promise<string> {
   const endpoint = RTMS_ENDPOINTS[opts.property_type];
-  const url = `${endpoint}?serviceKey=${apiKey}&LAWD_CD=${opts.region_code}&DEAL_YMD=${opts.year_month}&pageNo=1&numOfRows=${RTMS_NUM_OF_ROWS}`;
+  const url = `${endpoint}?serviceKey=${apiKey}&LAWD_CD=${opts.region_code}&DEAL_YMD=${opts.year_month}&pageNo=${page}&numOfRows=${RTMS_NUM_OF_ROWS}`;
 
   // 1회 재시도 (5xx·타임아웃·네트워크 한정 — 4xx는 재시도 무의미)
-  let res: Response;
-  try {
-    res = await fetchOnceWithTimeout(url);
-    if (res.status >= 500) {
-      throw new Error(`[realestate] RTMS API HTTP ${res.status}`);
-    }
-  } catch {
+  let res = await requestOnce(url).catch(() => undefined);
+  if (!res || res.status >= 500) {
     await new Promise((r) => setTimeout(r, 400)); // 짧은 backoff (rate limit 배려)
-    res = await fetchOnceWithTimeout(url);
+    res = await requestOnce(url);
   }
-  if (!res.ok) {
+  if (res.status < 200 || res.status >= 300) {
     throw new Error(`[realestate] RTMS API HTTP ${res.status}`);
   }
-  const text = await res.text();
+  const { text } = res;
 
+  // HTTP 200이어도 본문이 오류일 수 있다 — 0건으로 보이지 않게 그대로 알린다
+  const code = text.match(/<(?:resultCode|returnReasonCode)>([^<]*)</)?.[1]?.trim();
+  if (!code) throw new Error("[realestate] RTMS 응답 형식이 예상과 다름 (결과코드 없음)");
+  if (!/^0+$/.test(code) && code !== "03") {
+    const reason = text.match(/<(?:returnAuthMsg|resultMsg)>([^<]*)</)?.[1]?.trim() ?? "";
+    throw new Error(`[realestate] RTMS API ${code}: ${reason}`.trim());
+  }
+  return text;
+}
+
+function parseItems(text: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
   const itemMatches = text.match(/<item>[\s\S]*?<\/item>/g) ?? [];
-  const trades: RealEstateTrade[] = [];
   for (const itemBlock of itemMatches) {
     const raw: Record<string, unknown> = {};
     // WO-122 핫픽스 (진짜 근본 원인, 2026-06-11 fly ssh 실측 XML로 확정):
@@ -473,11 +562,9 @@ export async function fetchRtmsTrades(opts: FetchRtmsOptions): Promise<RealEstat
         raw[key] = value.trim();
       }
     }
-    trades.push(sanitizeTrade(raw, opts.region_code));
+    out.push(raw);
   }
-
-  RTMS_CACHE.set(cacheKey, { ts: Date.now(), data: trades });
-  return trades;
+  return out;
 }
 
 /**

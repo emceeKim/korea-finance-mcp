@@ -22,6 +22,9 @@ import {
   fetchRtmsTrades,
   rateLimitDelay,
   KNOWN_REGIONS,
+  resolveRegionCode,
+  RtmsDeadlineError,
+  RTMS_TOTAL_DEADLINE_MS,
   RTMS_ENDPOINTS,
   type PropertyType,
   type RealEstateTrade,
@@ -38,26 +41,26 @@ function isValidYm(ym: string): boolean {
   return month >= 1 && month <= 12;
 }
 
-// ⚠️ 순수 ZodObject 유지 — superRefine/ZodEffects 금지.
-//    index.ts·http.ts의 zodToJsonSchema가 `instanceof z.ZodObject`로 properties를 추출하므로
-//    ZodEffects로 감싸면 클라이언트에 입력 필드가 노출되지 않음 (사일런트 실패).
 //    기간 도메인 검증은 execute 내부에서 z.ZodError throw (correlate_* 기존 패턴).
 export const TrackApartmentTrendInputSchema = z.object({
   region_code: z
     .string()
-    .regex(/^\d{5}$/, "region_code는 5자리 법정동코드 (예: 11680 강남구)"),
+    .regex(/^\d{5}$/, "region_code는 5자리 법정동코드 (예: 11680 강남구)")
+    .describe("법정동코드 앞 5자리 (시군구, 예: 11680 강남구)"),
   apt_name: z
     .string()
     .trim()
-    .min(1, "apt_name은 단지명 부분일치 검색어 (예: 래미안)"),
-  start_period: z.string().regex(YM_REGEX, "start_period는 YYYYMM 형식 (예: 202501)"),
-  end_period: z.string().regex(YM_REGEX, "end_period는 YYYYMM 형식 (예: 202605)"),
+    .min(1, "apt_name은 단지명 부분일치 검색어 (예: 래미안)")
+    .describe("단지명 부분일치 검색어 (예: 래미안)"),
+  start_period: z.string().regex(YM_REGEX, "start_period는 YYYYMM 형식 (예: 202501)").describe("시작 월 YYYYMM (예: 202501)"),
+  end_period: z.string().regex(YM_REGEX, "end_period는 YYYYMM 형식 (예: 202605)").describe("종료 월 YYYYMM (예: 202605). 최대 24개월"),
   area: z
     .number()
     .positive("area는 전용면적 ㎡ (양수). ±2㎡ 허용 범위로 필터")
-    .optional(),
+    .optional()
+    .describe("(선택) 전용면적 ㎡. ±2㎡ 범위로 필터 (예: 84)"),
   // WO-122: 연립다세대(예: 제주 정원파인즈 시리즈)도 추적 가능하도록 유형 추가
-  property_type: z.enum(["apt", "villa", "house"]).optional().default("apt"),
+  property_type: z.enum(["apt", "villa", "house"]).optional().default("apt").describe("apt: 아파트(기본) / villa: 연립다세대 / house: 단독다가구"),
 });
 
 export type TrackApartmentTrendInput = z.infer<typeof TrackApartmentTrendInputSchema>;
@@ -72,7 +75,7 @@ export const AREA_TOLERANCE_M2 = 2;
  * WO-123: 전체 실행 시한. fly 프록시(60s)·MCP 클라이언트 타임아웃 전에
  * *수집분만이라도* 정직하게 반환 (502로 전체 손실되는 것보다 부분 성공 + warning).
  */
-export const TREND_DEADLINE_MS = 40_000;
+export const TREND_DEADLINE_MS = RTMS_TOTAL_DEADLINE_MS;
 
 /** RTMS 신고기한 30일 → 데이터 불완전으로 간주하는 최근 개월 수 (현재월 포함 2개월) */
 export const INCOMPLETE_RECENT_MONTHS = 2;
@@ -196,10 +199,11 @@ export async function executeTrackApartmentTrend(
     ]);
   }
 
-  const regionMeta = KNOWN_REGIONS[input.region_code];
+  const { code: regionCode, note: regionNote } = resolveRegionCode(input.region_code);
+  const regionMeta = KNOWN_REGIONS[regionCode];
   const propType: PropertyType = input.property_type ?? "apt";
   const sourceUrl = RTMS_ENDPOINTS[propType];
-  const warnings: string[] = [];
+  const warnings: string[] = regionNote ? [regionNote] : [];
 
   // 1) 월별 순회 호출 — 기존 fetchRtmsTrades 재사용 (1시간 캐시 내장)
   //    WO-123: deadline 초과 시 *수집된 prefix까지만* 집계 (직렬 순회라 미수집은 항상 뒤쪽 연속 구간).
@@ -220,11 +224,16 @@ export async function executeTrackApartmentTrend(
     try {
       const trades = await fetchRtmsTrades({
         property_type: propType,
-        region_code: input.region_code,
+        region_code: regionCode,
         year_month: ym,
+        deadline_at: startedAt + deadlineMs,
       });
       tradesByMonth.set(ym, trades);
     } catch (err) {
+      if (err instanceof RtmsDeadlineError) {
+        uncollectedMonths = months.slice(i); // 일부만 받은 달은 집계에 넣지 않는다
+        break;
+      }
       const message = err instanceof Error ? err.message : String(err);
       // INFO-200 부분 성공 (re-13 패턴) — 해당 월 거래 0건 처리
       if (/INFO-200|해당하는 데이터가 없습니다|no data/i.test(message)) {
@@ -358,8 +367,8 @@ export async function executeTrackApartmentTrend(
   }
 
   const meta = {
-    region_code: input.region_code,
-    region_name: regionMeta?.name_ko ?? `법정동 코드 ${input.region_code}`,
+    region_code: regionCode,
+    region_name: regionMeta?.name_ko ?? `법정동 코드 ${regionCode}`,
     property_type: propType,
     apt_name_query: input.apt_name,
     matched_complex_names: [...matchedNames].sort(),

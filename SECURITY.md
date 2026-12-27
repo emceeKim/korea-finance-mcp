@@ -4,9 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.2.x   | ✅ (current) |
-| 0.1.x   | ❌ (use 0.2.x) |
-| < 0.1   | ❌ |
+| 1.x     | ✅ (current) |
+| < 1.0   | ❌ |
 
 ## Reporting a Vulnerability
 
@@ -44,17 +43,17 @@ The following are **not vulnerabilities** in this project:
 - **Korean government API outages** (ECOS / RTMS / R-ONE) — please report to the respective agency
 - **Anthropic Cowork/Claude Desktop client bugs** — please report to Anthropic
 - **MCP protocol design issues** — please report to https://modelcontextprotocol.io
-- **Self-hosted deployment misconfigurations** — your responsibility (see PRIVACY.md §9)
+- **Self-hosted deployment misconfigurations** — your responsibility (see PRIVACY.md §10)
 
 ## Known Security Posture (transparency)
 
-Current limitations (will be addressed by v1.0 Public D-day, 2026-06-01 잠정):
-- ⚠️ Rate limiting not yet enabled (DoS vector)
-- ⚠️ Session max age not enforced (memory leak vector)
+Current limitations:
 - ⚠️ DNS rebinding protection not enabled
 - ⚠️ No Cloudflare or WAF in front of Fly.io
 
 Already addressed:
+- ✅ Rate limiting — 120 req/min per IP by default (`RATE_LIMIT_PER_MIN`)
+- ✅ Idle sessions closed after 30 min
 - ✅ API keys via `.env` + Fly.io secrets (5-layer defense)
 - ✅ HTTPS enforced (Fly.io default)
 - ✅ Stateful session IDs (cryptographic UUID)

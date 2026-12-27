@@ -88,12 +88,8 @@ describe("correlate_macro_stock 회귀 st-08", () => {
   });
 
   it("st-08b: 미등록 macro_code → ZodError (추측 금지)", async () => {
-    const input = CorrelateMacroStockInputSchema.parse({
-      macro_code: "ZZZ_FAKE",
-      ticker: "005930",
-      start: "2025-01",
-      end: "2026-06",
-    });
+    const input = { macro_code: "ZZZ_FAKE", ticker: "005930", start: "2025-01", end: "2026-06", lag_months: 0 };
+    expect(() => CorrelateMacroStockInputSchema.parse(input)).toThrow(z.ZodError);
     await expect(executeCorrelateMacroStock(input)).rejects.toThrow(z.ZodError);
   });
 

@@ -34,7 +34,7 @@ export const GetMajorHoldingsInputSchema = z
       .regex(/^\d{8}$/, "corp_code는 8자리 숫자")
       .optional()
       .describe("DART 회사 고유번호 (8자리). company_name 대안."),
-    limit: z.number().int().min(1).max(100).optional().default(20),
+    limit: z.number().int().min(1).max(100).optional().default(20).describe("최대 결과 수 (1~100, 기본 20)"),
   })
   .refine((d) => d.company_name || d.corp_code, {
     message: "company_name 또는 corp_code 둘 중 하나는 필수",

@@ -113,25 +113,26 @@ export function serializeForMcp<T>(response: ToolResponse<T>): {
     `📊 출처: ${response.source}`,
     `🔗 ${response.source_url}`,
     `📅 기준일: ${response.last_updated_at}`,
-    response.warnings && response.warnings.length > 0
-      ? `\n⚠️ ${response.warnings.join("\n⚠️ ")}\n`
-      : "",
-    "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+    ...(response.warnings && response.warnings.length > 0
+      ? ["", ...response.warnings.map((w) => `⚠️ ${w}`)]
+      : []),
+  ].join("\n");
 
   const body = response.data !== null
     ? JSON.stringify(response.data, null, 2)
     : "(데이터 없음)";
 
-  const footer = `\n\n---\n${response.disclaimer}`;
+  // 조회 정보(직전 발표치 대비 변화, 건너뛴 값 등). 본문 JSON을 읽는 쪽이 깨지지 않게 구분선 뒤에 둔다
+  const meta = "meta" in response && response.meta && Object.keys(response.meta).length > 0
+    ? `🔎 조회 정보: ${JSON.stringify(response.meta)}\n`
+    : "";
+  const footer = `\n\n---\n${meta}${response.disclaimer}`;
 
   return {
     content: [
       {
         type: "text",
-        text: header + body + footer,
+        text: `${header}\n\n${body}${footer}`,
       },
     ],
   };

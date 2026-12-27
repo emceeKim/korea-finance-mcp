@@ -15,21 +15,22 @@
 
 import { z } from "zod";
 import { buildResponse, buildNoData } from "../lib/response.js";
-import { fetchEcosStatistic } from "../lib/ecos.js";
-import { KNOWN_INDICATORS } from "./search_indicator.js";
-import { ecosTimeToIso } from "./get_indicator.js";
+import { findKnownIndicator, MACRO_CODE_DESCRIPTION, MACRO_CODE_SCHEMA } from "../lib/known-indicators.js";
+import { aggregationNotice, fetchMacroMonthly } from "../lib/macro-monthly.js";
 import {
   fetchRoneSeries,
   KNOWN_REGIONS_RONE,
+  RONE_REGION_DESCRIPTION,
+  RONE_REGION_SCHEMA,
   type RoneRegion,
 } from "../lib/rone.js";
 
 export const CorrelateMacroRealestateInputSchema = z.object({
-  macro_code: z.string().describe("ECOS 통계 코드 (KNOWN_INDICATORS 사전 매핑)"),
-  region: z.string().describe("KNOWN_REGIONS_RONE alias"),
-  start: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM 시작 월"),
-  end: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM 종료 월"),
-  lag_months: z.number().int().min(0).max(24).optional().default(6),
+  macro_code: MACRO_CODE_SCHEMA.describe(MACRO_CODE_DESCRIPTION),
+  region: RONE_REGION_SCHEMA.describe(RONE_REGION_DESCRIPTION),
+  start: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM 시작 월").describe("시작 월 YYYY-MM (예: 2025-01)"),
+  end: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM 종료 월").describe("종료 월 YYYY-MM (예: 2025-01)"),
+  lag_months: z.number().int().min(0).max(24).optional().default(6).describe("거시지표가 앞서는 개월 수 (0~24, 기본 6)"),
 });
 
 export type CorrelateMacroRealestateInput = z.infer<
@@ -120,13 +121,13 @@ export async function executeCorrelateMacroRealestate(
   input: CorrelateMacroRealestateInput,
 ) {
   // KNOWN_* 사전 매핑 검증 (re-17a, re-17b)
-  const macroMeta = KNOWN_INDICATORS.find((i) => i.code === input.macro_code);
+  const macroMeta = findKnownIndicator(input.macro_code);
   if (!macroMeta) {
     throw new z.ZodError([
       {
         code: "custom",
         path: ["macro_code"],
-        message: `미등록 macro_code: ${input.macro_code}. KNOWN_INDICATORS 사전 매핑만. 추측 금지.`,
+        message: `미등록 macro_code: ${input.macro_code}. ${MACRO_CODE_DESCRIPTION}`,
       },
     ]);
   }
@@ -135,7 +136,7 @@ export async function executeCorrelateMacroRealestate(
       {
         code: "custom",
         path: ["region"],
-        message: `미등록 region: ${input.region}. KNOWN_REGIONS_RONE 사전 매핑만.`,
+        message: `미등록 region: ${input.region}. ${RONE_REGION_DESCRIPTION}`,
       },
     ]);
   }
@@ -143,22 +144,15 @@ export async function executeCorrelateMacroRealestate(
   const region = input.region as RoneRegion;
   const regionMeta = KNOWN_REGIONS_RONE[region]!;
   const lag = input.lag_months ?? 6;
-  const warnings: string[] = [];
+  const warnings: string[] = aggregationNotice(macroMeta);
 
   // ECOS macro 시계열 + R-ONE 부동산 시계열 직렬 호출
   const startYM = input.start.replace("-", "");
   const endYM = input.end.replace("-", "");
-  const macroPeriodStart = startYM;
-  const macroPeriodEnd = endYM;
 
-  let macroRaw;
+  let macroSeries;
   try {
-    macroRaw = await fetchEcosStatistic({
-      statCode: input.macro_code,
-      cycle: macroMeta.cycle,
-      startDate: macroPeriodStart,
-      endDate: macroPeriodEnd,
-    });
+    macroSeries = await fetchMacroMonthly(macroMeta, startYM, endYM);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`ECOS macro 호출 실패: ${msg}`);
@@ -189,14 +183,9 @@ export async function executeCorrelateMacroRealestate(
       source: "ECOS + R-ONE (cross-source correlation)",
       source_url: "https://ecos.bok.or.kr/api/",
       last_updated_at: new Date().toISOString(),
+      warnings,
     });
   }
-
-  // ECOS 응답 → {date, value}[]
-  const macroSeries = (macroRaw.StatisticSearch?.row ?? []).map((row) => ({
-    date: ecosTimeToIso(row.TIME, macroMeta.cycle),
-    value: Number(row.DATA_VALUE),
-  }));
 
   const realestateSeries = realestatePoints.map((p) => ({
     date: p.date,
@@ -211,6 +200,7 @@ export async function executeCorrelateMacroRealestate(
       source: "ECOS + R-ONE (cross-source correlation)",
       source_url: "https://ecos.bok.or.kr/api/",
       last_updated_at: new Date().toISOString(),
+      warnings: [`시차 적용 후 겹치는 달이 ${aligned.length}개월 — 6개월 이상 필요. 기간을 늘리거나 lag_months를 줄이세요.`],
     });
   }
 

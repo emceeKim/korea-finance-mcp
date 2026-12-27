@@ -15,7 +15,14 @@
  */
 
 import { z } from "zod";
-import { fetchEcosStatistic, parseEcosValue } from "../lib/ecos.js";
+import { fetchEcosStatistic, isEcosNoDataError, parseEcosValue } from "../lib/ecos.js";
+import {
+  itemName,
+  mixedItemsWarning,
+  noDataHints,
+  rangeWarning,
+  resolveItemCode,
+} from "../lib/known-indicators.js";
 import { buildResponse, buildNoData } from "../lib/response.js";
 import { ecosTimeToIso } from "./get_indicator.js";
 import type { EcosCycle, ToolResponse } from "../types.js";
@@ -31,7 +38,7 @@ const IndicatorRefSchema = z.object({
   cycle: z
     .enum(["D", "M", "Q", "S", "Y"])
     .optional()
-    .describe("(선택) 주기 — 미지정 시 'M' 사용"),
+    .describe("(선택) 주기 — 미지정 시 start 형식으로 판단 (202401→M, 20240101→D, 2024Q1→Q, 2024→Y)"),
   label: z
     .string()
     .optional()
@@ -39,8 +46,14 @@ const IndicatorRefSchema = z.object({
   item_code1: z
     .string()
     .optional()
-    .describe("(선택) 항목 코드 1 (다항목 통계용)"),
+    .describe(
+      "(선택) 항목 코드 1 — search_indicator 결과의 item_code1을 사용. " +
+        "미지정 시 대표 지표는 대표 항목(731Y001이면 원/미국달러)을 조회.",
+    ),
 });
+
+const PERIOD_REGEX = /^\d{4}(\d{2}(\d{2})?|Q[1-4]|S[12])?$/;
+const PERIOD_HELP = "기간 형식: 20240101(일) / 202401(월) / 2024Q1(분기) / 2024S1(반기) / 2024(연)";
 
 export const CompareIndicatorsInputSchema = z.object({
   indicators: z
@@ -50,12 +63,12 @@ export const CompareIndicatorsInputSchema = z.object({
     .describe("비교할 지표 목록 (2~5개). N≥6은 rate-limit 위험 → Zod 거부."),
   start: z
     .string()
-    .min(1)
-    .describe("공통 시작 기간 (cycle 형식). 모든 지표에 동일 적용 → cycle 다르면 각 지표가 자체 변환."),
+    .regex(PERIOD_REGEX, PERIOD_HELP)
+    .describe("공통 시작 기간. 모든 지표에 같은 형식으로 적용되므로 주기가 같은 지표끼리 비교할 것 (예: 202401)."),
   end: z
     .string()
-    .min(1)
-    .describe("공통 종료 기간 (cycle 형식). start ≤ end."),
+    .regex(PERIOD_REGEX, PERIOD_HELP)
+    .describe("공통 종료 기간 — start와 같은 형식. start ≤ end."),
 });
 
 export type CompareIndicatorsInput = z.infer<
@@ -94,6 +107,8 @@ export interface ComparedSeries {
   cycle: EcosCycle;
   unit: string;
   indicator_name: string;
+  /** 세부 항목명 (ECOS ITEM_NAME1). */
+  item_name?: string;
   points: SeriesPoint[];
 }
 
@@ -125,11 +140,14 @@ export async function executeCompareIndicators(
 
   // 각 지표별 raw 데이터 수집 — 직렬 호출 + rate-limit 보호
   const rawSeries: ComparedSeries[] = [];
+  const seriesWarnings: string[] = [];
+  const defaultCycle = inferCycle(validated.start);
   let lastSuccessfulTime = "";
 
   for (let i = 0; i < validated.indicators.length; i++) {
     const ref = validated.indicators[i]!;
-    const cycle = (ref.cycle ?? "M") as EcosCycle;
+    const cycle: EcosCycle = ref.cycle ?? defaultCycle;
+    const itemCode1 = resolveItemCode(ref.code, ref.item_code1);
 
     // WO-024 (2026-05-25): INFO-200(데이터 없음)만 catch + 시계열 비활성.
     // 다른 에러(인증·코드 잘못·네트워크)는 throw 전파 (환각 방지 양보 불가).
@@ -141,11 +159,11 @@ export async function executeCompareIndicators(
         cycle,
         startDate: validated.start,
         endDate: validated.end,
-        itemCode1: ref.item_code1,
+        itemCode1,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (/INFO-200|해당하는 데이터가 없습니다/.test(message)) {
+      if (isEcosNoDataError(err)) {
+        seriesWarnings.push(...noDataHints(ref.code, cycle));
         // 해당 시계열은 비활성 (points 빈 배열 → align 시 모두 null)
         rawSeries.push({
           code: ref.code,
@@ -164,18 +182,32 @@ export async function executeCompareIndicators(
     }
 
     const rows = raw.StatisticSearch?.row ?? [];
-    const points: SeriesPoint[] = rows.map((r) => ({
-      period: r.TIME,
-      // 빈 값은 null 유지 — 보간 금지, skip 아님 (다른 시계열과 align해야 함)
-      value: parseEcosValue(r.DATA_VALUE),
-    }));
+    const total = raw.StatisticSearch?.list_total_count ?? rows.length;
+    if (total > rows.length) {
+      // 지표마다 다른 시점에서 잘리면 비교가 어긋난다 → 일부만으로 비교하지 않음
+      throw new Error(
+        `[compare] ${ref.code} 조회 결과 ${total}건 중 ${rows.length}건만 받을 수 있습니다. 기간을 줄여 다시 조회하세요.`,
+      );
+    }
+    const mixed = mixedItemsWarning(ref.code, rows);
+    if (mixed) seriesWarnings.push(mixed);
+    // 항목이 섞이면 한 시점에 값이 여러 개라 하나로 고를 수 없다 → 값을 내지 않고 경고만 남긴다
+    const points: SeriesPoint[] = mixed
+      ? []
+      : rows.map((r) => ({
+          period: r.TIME,
+          // 빈 값은 null 유지 — 보간 금지, skip 아님 (다른 시계열과 align해야 함)
+          value: parseEcosValue(r.DATA_VALUE),
+        }));
+    const outOfRange = points
+      .map((p) => (p.value === null ? undefined : rangeWarning(ref.code, itemCode1, p.value, p.period)))
+      .find((w) => w !== undefined);
+    if (outOfRange) seriesWarnings.push(outOfRange);
 
     // 마지막 *유효* 시점 추적 (last_updated_at 결정용)
-    const lastValid = [...rows]
-      .reverse()
-      .find((r) => parseEcosValue(r.DATA_VALUE) !== null);
-    if (lastValid && lastValid.TIME > lastSuccessfulTime) {
-      lastSuccessfulTime = lastValid.TIME;
+    const lastValid = [...points].reverse().find((p) => p.value !== null);
+    if (lastValid && lastValid.period > lastSuccessfulTime) {
+      lastSuccessfulTime = lastValid.period;
     }
 
     rawSeries.push({
@@ -184,6 +216,7 @@ export async function executeCompareIndicators(
       cycle,
       unit: rows[0]?.UNIT_NAME ?? "",
       indicator_name: rows[0]?.STAT_NAME ?? ref.code,
+      ...(!mixed && rows[0] && itemName(rows[0]) && { item_name: itemName(rows[0]) }),
       points,
     });
 
@@ -203,6 +236,7 @@ export async function executeCompareIndicators(
       source: "한국은행 ECOS API",
       source_url: "https://ecos.bok.or.kr/api/",
       last_updated_at: new Date().toISOString(),
+      warnings: seriesWarnings,
     });
   }
 
@@ -233,7 +267,16 @@ export async function executeCompareIndicators(
     0,
   );
 
-  const cycle = (validated.indicators[0]?.cycle ?? "M") as EcosCycle;
+  const cycle: EcosCycle = validated.indicators[0]?.cycle ?? defaultCycle;
+  const warnings = [
+    ...(missingCount > 0
+      ? [
+          `정렬 결과 총 ${missingCount}개 시점의 값이 누락(null)되어 있습니다. ` +
+            "보간·추측하지 않았습니다. 원천 데이터 확인 권장.",
+        ]
+      : []),
+    ...seriesWarnings,
+  ];
 
   return buildResponse<CompareResult>({
     source: "한국은행 ECOS API",
@@ -257,19 +300,22 @@ export async function executeCompareIndicators(
         endDate: validated.end,
       },
     },
-    warnings:
-      missingCount > 0
-        ? [
-            `정렬 결과 총 ${missingCount}개 시점의 값이 누락(null)되어 있습니다. ` +
-              "보간·추측하지 않았습니다. 원천 데이터 확인 권장.",
-          ]
-        : undefined,
+    ...(warnings.length > 0 && { warnings }),
   });
 }
 
 // ============================================================
 // [5] 헬퍼
 // ============================================================
+/** 기간 문자열 형식 → ECOS 주기. */
+function inferCycle(period: string): EcosCycle {
+  if (/^\d{8}$/.test(period)) return "D";
+  if (/^\d{4}Q[1-4]$/.test(period)) return "Q";
+  if (/^\d{4}S[12]$/.test(period)) return "S";
+  if (/^\d{4}$/.test(period)) return "Y";
+  return "M";
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
