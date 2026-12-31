@@ -10,6 +10,7 @@
   "license": "MIT",
   "mcpServers": {
     "korea-finance": {
+      "type": "http",
       "url": "https://korea-finance-mcp-divine-hillside-8872.fly.dev/mcp"
     }
   }
